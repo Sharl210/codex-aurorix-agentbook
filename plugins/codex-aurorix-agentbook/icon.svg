@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" fill="none">
+  <defs><linearGradient id="aurorix-spine" x1="9" y1="7" x2="25" y2="29" gradientUnits="userSpaceOnUse"><stop stop-color="#69B7FC"/><stop offset="1" stop-color="#3866DD"/></linearGradient></defs>
+  <path fill="url(#aurorix-spine)" d="M8 10.7A3.7 3.7 0 0 1 11.7 7H26a1 1 0 0 1 1 1v15H12a2 2 0 0 0 0 4h15v2H12a4 4 0 0 1-4-4Z"/>
+  <path fill="#BADEFF" d="M12 24h14v2H12a1 1 0 0 1 0-2Z"/>
+  <path fill="#FFF" d="M18 7h5v10l-2.5-1.8L18 17Z"/>
+  <path stroke="#FFFFFF" stroke-opacity=".62" stroke-width="1.4" d="M12.5 10v10"/>
+</svg>

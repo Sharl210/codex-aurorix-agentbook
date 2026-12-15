@@ -1,0 +1,468 @@
+import { createHash, randomBytes } from 'node:crypto'
+import { spawnSync, spawn } from 'node:child_process'
+import { access, cp, mkdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { join, normalize } from 'node:path'
+import { homedir } from 'node:os'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { backendFor, runtimePaths } from './runtime.mjs'
+
+const project = 'codex-aurorix-agentbook'
+const marketplace = 'aurorix-local'
+const pluginId = project + '@' + marketplace
+const server = 'aurorix'
+const installFile = 'installation.json'
+const packageRoot = fileURLToPath(new URL('../', import.meta.url))
+const sha256 = data => createHash('sha256').update(data).digest('hex')
+const marker = '/* codex-aurorix-agentbook Android lifecycle */'
+const hostHashes = new Set([
+  '06d9c92fc32f7636b2c2222f03ce9c67ec603b1e045e5b8e2973d5a532a1fa87',
+])
+
+const pluginDir = dir => join(dir, 'plugins', project)
+const defaultTools = () => process.platform === 'android' ? {
+  node: join(homedir(), 'runtime/bin/node'),
+  codex: join(homedir(), 'runtime/bin/codex'),
+} : { node: process.execPath, codex: process.platform === 'win32' ? 'codex.exe' : 'codex' }
+
+export function cliTools(env = process.env) {
+  const defaults = defaultTools()
+  return { node: defaults.node, codex: env.AURORIX_CODEX_BIN || defaults.codex }
+}
+
+function invokeCodex(paths, args, { optional = false } = {}) {
+  const { codex } = cliTools()
+  const result = spawnSync(codex, args, {
+    encoding: 'utf8',
+    timeout: 45000,
+    maxBuffer: 2 * 1024 * 1024,
+    env: { ...process.env, CODEX_HOME: paths.codexHome },
+    windowsHide: true,
+  })
+  if (result.status !== 0 && !optional) {
+    throw new Error(`Codex ${args.slice(0, 3).join(' ')} 失败：${result.error?.message || result.stderr.trim() || result.status}`)
+  }
+  return result
+}
+
+async function jsonFile(filename) {
+  try { return JSON.parse(await readFile(filename, 'utf8')) } catch (error) {
+    if (error.code === 'ENOENT') return null
+    throw error
+  }
+}
+
+async function atomicWrite(file, data, mode) {
+  const temp = file + '.' + randomBytes(8).toString('hex') + '.tmp'
+  try {
+    await writeFile(temp, data, { flag: 'wx', mode })
+    await rename(temp, file)
+  } finally {
+    await rm(temp, { force: true }).catch(() => {})
+  }
+}
+
+function jsonText(data) {
+  return JSON.stringify(data, null, 2) + '\n'
+}
+
+async function prepare(paths) {
+  await Promise.all([
+    mkdir(paths.dataDir, { recursive: true, mode: 0o700 }),
+    mkdir(paths.codexHome, { recursive: true, mode: 0o700 }),
+  ])
+}
+
+function writeMarketplace() {
+  return {
+    name: marketplace,
+    interface: { displayName: 'Aurorix' },
+    plugins: [{
+      name: project,
+      source: { source: 'local', path: './plugins/' + project },
+      policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' },
+      category: 'Productivity',
+    }],
+  }
+}
+
+function singleReplace(source, anchor, replacement) {
+  const first = source.indexOf(anchor)
+  if (first === -1 || first !== source.lastIndexOf(anchor)) {
+    throw new Error('Android 宿主接入点与已验版本不一致')
+  }
+  return source.replace(anchor, () => replacement)
+}
+
+export function patchAndroidHost(source, moduleUrl) {
+  if (!hostHashes.has(sha256(source))) {
+    throw new Error('此 Android 宿主版本尚未验证，请保留原宿主并使用 agentbook run')
+  }
+  let patched = source
+  patched = singleReplace(patched, 'let shuttingDown = false;', marker + `
+let aurorixPanel;
+function startAurorixPanel() {
+  aurorixPanel = import(${JSON.stringify(moduleUrl)})
+    .then(module => module.startAndroidHostPanel())
+    .catch(error => {
+      const reason = error.code === "EADDRINUSE" ? "5210 已占用" : error.code || "启动失败";
+      console.warn("[Aurorix] " + reason);
+    });
+}
+let shuttingDown = false;`)
+  patched = singleReplace(patched, '    server.close(() => process.exit(0));', `    Promise.allSettled([
+      new Promise(resolve => server.close(resolve)),
+      Promise.resolve(aurorixPanel).then(panel => panel?.close()),
+    ]).then(() => process.exit(0));`)
+  patched = singleReplace(patched, '  bootExtensionHost();\n});', '  bootExtensionHost();\n  startAurorixPanel();\n});')
+  return patched
+}
+
+async function hostPlan(paths) {
+  const file = join(homedir(), 'runtime', 'host', 'codex-serve.cjs')
+  const address = pathToFileURL(join(pluginDir(join(paths.dataDir, 'program')), 'lib/lifecycle.mjs')).href
+  const original = await readFile(file, 'utf8')
+  const backup = join(paths.dataDir, 'android-host-original.cjs')
+  const previous = await jsonFile(join(paths.dataDir, installFile))
+  if (original.includes(marker)) {
+    if (!previous?.androidHost || previous.androidHost.file !== file ||
+        sha256(original) !== previous.androidHost.patchedHash) {
+      throw new Error('Android 宿主存在未经此安装器记录的改动')
+    }
+    return previous.androidHost
+  }
+  const patched = patchAndroidHost(original, address)
+  const mode = (await stat(file)).mode & 0o777
+  await atomicWrite(backup, original, 0o600)
+  await atomicWrite(file, patched, mode)
+  return { file, backup, mode, originalHash: sha256(original), patchedHash: sha256(patched) }
+}
+
+async function restoreHost(info) {
+  if (!info) return
+  const current = await readFile(info.file, 'utf8')
+  const checksum = sha256(current)
+  if (checksum === info.originalHash || !current.includes(marker)) return
+  if (checksum !== info.patchedHash) throw new Error('Android 宿主已被改动，请先核对宿主文件以完成卸载')
+  const original = await readFile(info.backup)
+  if (sha256(original) !== info.originalHash) throw new Error('Android 宿主原件校验失败')
+  await atomicWrite(info.file, original, info.mode)
+}
+
+async function stageProgram(paths, target) {
+  const src = await realpath(packageRoot)
+  const dest = pluginDir(target)
+  const root = join(paths.dataDir, 'program')
+  // A cached install is allowed as source for reinstall but same-version
+  // replacement still reads from an independent path before any rename.
+  await mkdir(join(target, '.agents/plugins'), { recursive: true, mode: 0o700 })
+  await mkdir(dest, { recursive: true, mode: 0o700 })
+  for (const name of ['plugin.json', 'mcp.json', 'package.json', 'LICENSE', 'icon.svg', 'lib', 'hooks', 'skills', 'locale', 'vendor', 'scripts']) {
+    const source = join(src, name)
+    try { await access(source) } catch (error) { if (error.code === 'ENOENT' && name === 'skills') continue; throw error }
+    await cp(source, join(dest, name), { recursive: true, dereference: false })
+  }
+  if (process.platform === 'android') {
+    await rm(join(dest, 'scripts', 'node-launcher'), { force: true })
+  }
+  const node = cliTools().node
+  const mcpFile = join(dest, 'mcp.json')
+  const mcp = await jsonFile(mcpFile)
+  const quoteSh = value => "'" + value.replaceAll("'", "'\"'\"'") + "'"
+  if (process.platform === 'android') {
+    const launcher = join(dest, 'scripts', 'node-launcher')
+    await writeFile(launcher, '#!/system/bin/sh\nexec ' + quoteSh(node) + ' "$@"\n', { mode: 0o700, flag: 'wx' })
+    mcp.mcpServers[server].command = './scripts/node-launcher'
+  } else {
+    mcp.mcpServers[server].command = 'node'
+  }
+  // Exec with an argv vector, so this is a literal path, even on Windows.
+  mcp.mcpServers[server].env = { CODEX_HOME: paths.codexHome }
+  if (process.env.AURORIX_DATA_DIR) mcp.mcpServers[server].env.AURORIX_DATA_DIR = paths.dataDir
+  await atomicWrite(mcpFile, jsonText(mcp), 0o600)
+  const hooksFile = join(dest, 'hooks', 'hooks.json')
+  const hooks = await jsonFile(hooksFile)
+  if (hooks) {
+    const hookPath = '${PLUGIN_ROOT}/lib/hook.mjs'
+    for (const groups of Object.values(hooks.hooks)) {
+      for (const group of groups) for (const hook of group.hooks) {
+        if (process.platform === 'win32') {
+          // Invoke the hook by absolute installed path through PowerShell.
+          // No path interpolation happens within the PowerShell single quotes.
+          const literal = value => "'" + value.replaceAll("'", "''") + "'"
+          const script = '& ' + literal(node) + ' ' + literal(join(pluginDir(root), 'lib', 'hook.mjs'))
+          hook.commandWindows = 'powershell.exe -NoProfile -NonInteractive -EncodedCommand ' + Buffer.from(script, 'utf16le').toString('base64')
+        } else {
+          hook.command = quoteSh(node) + ' "' + hookPath + '"'
+        }
+      }
+    }
+    await atomicWrite(hooksFile, jsonText(hooks), 0o600)
+  }
+  await writeFile(join(target, '.agents/plugins/marketplace.json'), jsonText(writeMarketplace()), { mode: 0o600 })
+}
+
+async function probePlugin(paths, deadline = 10000) {
+  const { codex } = cliTools()
+  const child = spawn(codex, ['app-server', '--listen', 'stdio://'], {
+    env: { ...process.env, CODEX_HOME: paths.codexHome },
+    stdio: ['pipe', 'pipe', 'ignore'],
+    windowsHide: true,
+  })
+  return new Promise(resolve => {
+    let buffer = ''
+    let decided = false
+    const finish = result => {
+      if (decided) return
+      decided = true
+      clearTimeout(timer)
+      child.stdin.destroy()
+      child.kill()
+      resolve(result)
+    }
+    const send = item => child.stdin.write(JSON.stringify(item) + '\n')
+    const timer = setTimeout(() => finish(false), deadline)
+    child.on('error', () => finish(false))
+    child.stdin.on('error', () => finish(false))
+    child.once('exit', () => finish(false))
+    child.once('spawn', () => send({ id: 0, method: 'initialize', params: {
+      clientInfo: { name: 'aurorix_install_check', version: '1.0.0' },
+      capabilities: { experimentalApi: true },
+    } }))
+    child.stdout.setEncoding('utf8')
+    child.stdout.on('data', chunk => {
+      buffer += chunk
+      if (buffer.length > 2 * 1024 * 1024) return finish(false)
+      let end
+      while ((end = buffer.indexOf('\n')) >= 0) {
+        const line = buffer.slice(0, end)
+        buffer = buffer.slice(end + 1)
+        let reply
+        try { reply = JSON.parse(line) } catch { continue }
+        if (reply.id === 0 && reply.result) {
+          send({ method: 'initialized' })
+          send({ id: 1, method: 'mcpServerStatus/list', params: { detail: 'toolsAndAuthOnly' } })
+        }
+        if (reply.id === 1) return finish(Object.values(reply.result?.data || []).some(
+          entry => Object.hasOwn(entry?.tools ?? {}, 'aurorix_remember')))
+      }
+    })
+  })
+}
+
+function configureFallback(paths, root) {
+  if (fallbackRegistration(paths)) throw new Error('Codex 已存在名为 aurorix 的 MCP，请先核对配置')
+  const args = ['mcp', 'add', '--env', 'CODEX_HOME=' + paths.codexHome]
+  if (process.env.AURORIX_DATA_DIR) args.push('--env', 'AURORIX_DATA_DIR=' + paths.dataDir)
+  args.push(server, '--', cliTools().node, join(pluginDir(root), 'lib/mcp.mjs'))
+  invokeCodex(paths, args)
+}
+
+function fallbackRegistration(paths) {
+  const entries = JSON.parse(invokeCodex(paths, ['mcp', 'list', '--json']).stdout)
+  return entries.find(item => item.name === server)
+}
+
+function marketplaceRegistration(paths) {
+  const result = JSON.parse(invokeCodex(paths, ['plugin', 'marketplace', 'list', '--json']).stdout)
+  return result.marketplaces.find(item => item.name === marketplace)
+}
+
+function pluginRegistration(paths) {
+  const result = JSON.parse(invokeCodex(paths, ['plugin', 'list', '--marketplace', marketplace, '--json']).stdout)
+  return result.installed.find(item => item.pluginId === pluginId)
+}
+
+async function removeRegistration(paths, registration) {
+  if (registration === 'plugin') {
+    const entry = marketplaceRegistration(paths)
+    if (!entry) return
+    const root = join(paths.dataDir, 'program')
+    const installed = await realpath(root)
+    if (await realpath(entry.root) !== installed) {
+      throw new Error('同名 marketplace 已由另一安装管理，请先核对 Codex 配置')
+    }
+    if (pluginRegistration(paths)) invokeCodex(paths, ['plugin', 'remove', pluginId])
+    invokeCodex(paths, ['plugin', 'marketplace', 'remove', marketplace])
+  } else if (registration === 'fallback') {
+    const entry = fallbackRegistration(paths)
+    if (!entry) return
+    const script = join(pluginDir(join(paths.dataDir, 'program')), 'lib/mcp.mjs')
+    if (entry.transport?.args?.length !== 1 || normalize(entry.transport.args[0]) !== normalize(script)) {
+      throw new Error('aurorix MCP 配置已被替换，请先核对 Codex 配置')
+    }
+    invokeCodex(paths, ['mcp', 'remove', server])
+  }
+}
+
+async function configure(paths, root, fallback) {
+  if (fallback) {
+    configureFallback(paths, root)
+    return 'fallback'
+  }
+  const existing = marketplaceRegistration(paths)
+  if (existing) throw new Error('Codex 已注册同名 marketplace，请先核对配置')
+  let added = false
+  try {
+    invokeCodex(paths, ['plugin', 'marketplace', 'add', root, '--json'])
+    added = true
+    invokeCodex(paths, ['plugin', 'add', pluginId, '--json'])
+    if (!await probePlugin(paths)) throw new Error('Codex 未发现 Aurorix 插件工具')
+    return 'plugin'
+  } catch (error) {
+    if (added) await removeRegistration(paths, 'plugin')
+    console.error('[Aurorix] 插件连接未通过检查，改用本地 MCP：' + error.message.slice(0, 500))
+    configureFallback(paths, root)
+    return 'fallback'
+  }
+}
+
+async function exists(path) {
+  try { await access(path); return true } catch (error) {
+    if (error.code === 'ENOENT') return false
+    throw error
+  }
+}
+
+async function locked(paths, operation) {
+  await prepare(paths)
+  const lock = join(paths.dataDir, 'install.lock')
+  try { await mkdir(lock, { mode: 0o700 }) } catch (error) {
+    if (error.code === 'EEXIST') throw new Error('安装目录已锁定，另一个安装可能正在运行')
+    throw error
+  }
+  try { return await operation() } finally { await rm(lock, { recursive: true }) }
+}
+
+export async function install(paths = runtimePaths(), { fallback = false, noHostPatch = false } = {}) {
+  return locked(paths, async () => {
+    const root = join(paths.dataDir, 'program')
+    const previousDir = join(paths.dataDir, 'program.previous')
+    const next = join(paths.dataDir, 'program.next-' + randomBytes(6).toString('hex'))
+    const retired = join(paths.dataDir, 'program.retired-' + randomBytes(6).toString('hex'))
+    const file = join(paths.dataDir, installFile)
+    const previous = await jsonFile(file)
+    const haveRoot = await exists(root)
+    if (haveRoot !== Boolean(previous)) throw new Error('安装目录和安装记录不匹配，请先核对')
+    if (!previous && fallbackRegistration(paths)) {
+      throw new Error('Codex 已有名为 aurorix 的 MCP，请先检查现有配置')
+    }
+    let registration, androidHost, changed
+    try {
+      await stageProgram(paths, next)
+      if (previous) {
+        await removeRegistration(paths, previous.registration)
+        await rename(root, retired)
+      }
+      await rename(next, root)
+      changed = true
+      registration = await configure(paths, root, fallback)
+      if (process.platform === 'android' && !noHostPatch &&
+          !process.env.AURORIX_DATA_DIR && paths.codexHome === runtimePaths().codexHome) {
+        androidHost = await hostPlan(paths)
+      } else if (previous?.androidHost) {
+        await restoreHost(previous.androidHost)
+      }
+      const state = { registration, ...(androidHost ? { androidHost } : {}) }
+      await atomicWrite(file, jsonText(state), 0o600)
+      if (previous) {
+        // The new installation is committed. Keep retired if replacing a
+        // previous backup fails rather than losing the last working copy.
+        try {
+          await rm(previousDir, { recursive: true, force: true })
+          await rename(retired, previousDir)
+        } catch (error) {
+          console.error('[Aurorix] 前一版本保留在 ' + retired + '：' + error.message)
+        }
+      }
+      return { ok: true, ...state, dataDir: paths.dataDir, program: root, restart: Boolean(androidHost) }
+    } catch (error) {
+      if (registration) await removeRegistration(paths, registration)
+      if (androidHost && !previous?.androidHost) await restoreHost(androidHost).catch(() => {})
+      if (!androidHost && previous?.androidHost) await hostPlan(paths).catch(() => {})
+      if (changed) await rm(root, { recursive: true, force: true })
+      if (await exists(retired)) {
+        await rename(retired, root)
+        if (previous) await configure(paths, root, previous.registration === 'fallback')
+      }
+      throw error
+    } finally {
+      await rm(next, { recursive: true, force: true })
+    }
+  })
+}
+
+export async function uninstall(paths = runtimePaths()) {
+  return locked(paths, async () => {
+    const file = join(paths.dataDir, installFile)
+    const state = await jsonFile(file)
+    if (!state) return { ok: true, installed: false, bookRoot: paths.bookRoot }
+    await restoreHost(state.androidHost)
+    await removeRegistration(paths, state.registration)
+    await rm(join(paths.dataDir, 'program'), { recursive: true, force: true })
+    await rm(join(paths.dataDir, 'program.previous'), { recursive: true, force: true })
+    await rm(file)
+    return { ok: true, bookRoot: paths.bookRoot, restart: Boolean(state.androidHost) }
+  })
+}
+
+export async function rollback(paths = runtimePaths()) {
+  return locked(paths, async () => {
+    const root = join(paths.dataDir, 'program')
+    const previous = join(paths.dataDir, 'program.previous')
+    const temp = join(paths.dataDir, 'program.rollback-' + randomBytes(6).toString('hex'))
+    const file = join(paths.dataDir, installFile)
+    const state = await jsonFile(file)
+    if (!state || !await exists(previous)) throw new Error('没有可回滚的前一版本')
+    await removeRegistration(paths, state.registration)
+    await rename(root, temp)
+    let switched = false
+    let registration
+    try {
+      await rename(previous, root)
+      switched = true
+      registration = await configure(paths, root, state.registration === 'fallback')
+      await atomicWrite(file, jsonText({ ...state, registration }), 0o600)
+    } catch (error) {
+      if (registration) await removeRegistration(paths, registration)
+      if (switched) await rename(root, previous)
+      await rename(temp, root)
+      await configure(paths, root, state.registration === 'fallback')
+      throw error
+    }
+    await rename(temp, previous).catch(error => {
+      console.error('[Aurorix] 被替换的版本保留在 ' + temp + '：' + error.message)
+    })
+    return { ok: true, registration, bookRoot: paths.bookRoot, restart: Boolean(state.androidHost) }
+  })
+}
+
+export async function setSnapshot(paths, enabled) {
+  await prepare(paths)
+  const settings = await jsonFile(paths.configFile) ?? {}
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) throw new Error('设置文件无效')
+  settings.injectSnapshot = enabled
+  await atomicWrite(paths.configFile, jsonText(settings), 0o600)
+  return { injectSnapshot: enabled }
+}
+
+export async function inspectInstall(paths = runtimePaths(), { checkBackend = false } = {}) {
+  const installed = await jsonFile(join(paths.dataDir, installFile))
+  const codex = invokeCodex(paths, ['--version'], { optional: true })
+  const result = {
+    platform: process.platform,
+    arch: process.arch,
+    node: process.version,
+    codex: codex.status === 0 ? codex.stdout.trim() : null,
+    registration: installed?.registration ?? null,
+    bookRoot: paths.bookRoot,
+  }
+  if (installed?.androidHost) {
+    const info = installed.androidHost
+    result.androidHost = sha256(await readFile(info.file)) === info.patchedHash ? 'configured' : 'changed'
+  }
+  if (checkBackend) {
+    const response = await backendFor(paths).raw(['version'])
+    result.backend = response.ok ? response.stdout.trim() : response.reason || '后端不可用'
+  }
+  return result
+}

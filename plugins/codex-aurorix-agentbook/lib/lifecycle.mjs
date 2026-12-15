@@ -1,0 +1,148 @@
+import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { createServer, createConnection } from 'node:net'
+import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { backendFor, runtimePaths, snapshotFor } from './runtime.mjs'
+import { startWebPanel } from './web-server.mjs'
+
+export const PANEL_PORT = 5210
+const TOKEN = /^[a-f0-9]{64}$/
+const NONCE = /^[a-f0-9]{16}$/
+const statePath = paths => join(paths.dataDir, 'panel-control.json')
+const socketPath = (paths, nonce) => process.platform === 'win32'
+  ? `\\\\.\\pipe\\aurorix-agentbook-${nonce}`
+  : join(paths.dataDir, `ui-${nonce}.sock`)
+
+function promptError(message, code) {
+  return Object.assign(new Error(message), { code })
+}
+
+async function readControl(paths) {
+  const filename = statePath(paths)
+  const stat = await lstat(filename)
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 4096) throw new Error('面板控制文件无效')
+  if (process.platform !== 'win32' && (stat.uid !== process.getuid() || stat.mode & 0o077)) {
+    throw new Error('面板控制文件的权限应为 0600')
+  }
+  const state = JSON.parse(await readFile(filename, 'utf8'))
+  if (!TOKEN.test(state.token) || !NONCE.test(state.nonce) || typeof state.pid !== 'number') {
+    throw new Error('面板控制文件格式无效')
+  }
+  return state
+}
+
+function readOneLine(socket, timeout = 2000) {
+  return new Promise((resolve, reject) => {
+    let buffer = ''
+    const fail = error => { socket.destroy(); reject(error) }
+    socket.setEncoding('utf8')
+    socket.setTimeout(timeout, () => fail(new Error('面板控制连接超时')))
+    socket.once('error', reject)
+    socket.once('end', () => reject(new Error('面板控制连接已结束')))
+    socket.on('data', chunk => {
+      buffer += chunk
+      if (buffer.length > 4096) return fail(new Error('面板控制消息过长'))
+      const end = buffer.indexOf('\n')
+      if (end >= 0) {
+        socket.removeAllListeners('data')
+        resolve(buffer.slice(0, end))
+      }
+    })
+  })
+}
+
+export async function panelControl(paths = runtimePaths(), command = 'status') {
+  let state
+  try {
+    state = await readControl(paths)
+  } catch (error) {
+    if (error.code === 'ENOENT') throw promptError('面板未启动，请启动 Codex 应用或使用 agentbook run。', 'PANEL_OFFLINE')
+    throw error
+  }
+  const socket = createConnection(socketPath(paths, state.nonce))
+  const reply = readOneLine(socket)
+  socket.once('connect', () => socket.write(JSON.stringify({ token: state.token, command }) + '\n'))
+  try {
+    const result = JSON.parse(await reply)
+    if (!result.ok) throw new Error('面板控制请求未获批准')
+    return result
+  } catch (error) {
+    if (['ENOENT', 'ECONNREFUSED'].includes(error.code)) {
+      throw promptError('面板进程已退出，请重新启动 Codex 或 agentbook run。', 'PANEL_OFFLINE')
+    }
+    throw error
+  } finally {
+    socket.destroy()
+  }
+}
+
+export async function startApplicationPanel({ paths = runtimePaths(), port = PANEL_PORT } = {}) {
+  const backend = backendFor(paths)
+  await mkdir(paths.dataDir, { recursive: true, mode: 0o700 })
+  const panel = await startWebPanel({
+    backend,
+    port,
+    injectInfo: () => snapshotFor(backend, paths),
+  })
+  const token = randomBytes(32).toString('hex')
+  const nonce = randomBytes(8).toString('hex')
+  const socketName = socketPath(paths, nonce)
+  const filename = statePath(paths)
+  const staging = `${filename}.${nonce}.tmp`
+  const sockets = new Set()
+  const control = createServer(socket => {
+    sockets.add(socket)
+    socket.once('close', () => sockets.delete(socket))
+    if (sockets.size > 16) return socket.destroy()
+    void readOneLine(socket).then(line => {
+      let request
+      try { request = JSON.parse(line) } catch { return socket.destroy() }
+      const supplied = request?.token
+      if (typeof supplied !== 'string' || !TOKEN.test(supplied) ||
+          !timingSafeEqual(Buffer.from(supplied), Buffer.from(token))) {
+        return socket.destroy()
+      }
+      const status = { ok: true, pid: process.pid, origin: panel.origin }
+      if (request.command === 'status') return socket.end(JSON.stringify(status) + '\n')
+      if (request.command === 'open') {
+        return socket.end(JSON.stringify({ ...status, url: panel.issueOpenUrl() }) + '\n')
+      }
+      socket.end('{"ok":false}\n')
+    }).catch(() => socket.destroy())
+  })
+  let closing
+  const close = () => closing ??= (async () => {
+    // Keep the listener until ownership state is removed. A fresh process can
+    // replace stale state safely after the old port has actually been released.
+    const stopControl = new Promise(resolve => control.close(resolve))
+    for (const socket of sockets) socket.destroy()
+    try {
+      const state = await readControl(paths)
+      if (state.nonce === nonce) await rm(filename, { force: true })
+    } catch {}
+    await Promise.allSettled([stopControl, panel.close()])
+    if (process.platform !== 'win32') await rm(socketName, { force: true }).catch(() => {})
+  })()
+
+  try {
+    await new Promise((resolve, reject) => {
+      control.once('error', reject)
+      control.listen(socketName, () => {
+        control.removeListener('error', reject)
+        control.on('error', error => console.error('[Aurorix] 本地控制通道：' + error.code))
+        resolve()
+      })
+    })
+    await writeFile(staging, JSON.stringify({ nonce, token, pid: process.pid }), { mode: 0o600, flag: 'wx' })
+    await rename(staging, filename)
+    return { origin: panel.origin, issueOpenUrl: panel.issueOpenUrl, close }
+  } catch (error) {
+    await rm(staging, { force: true }).catch(() => {})
+    await close()
+    throw error
+  }
+}
+
+export function startAndroidHostPanel() {
+  return startApplicationPanel()
+}

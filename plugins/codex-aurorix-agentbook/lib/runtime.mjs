@@ -1,0 +1,96 @@
+import { homedir } from 'node:os'
+import { isAbsolute, join, resolve } from 'node:path'
+import { createHash } from 'node:crypto'
+import { mkdir, readFile } from 'node:fs/promises'
+import { createBackend } from './abook.js'
+import { buildSnapshot, librarySignature } from './snapshot.js'
+
+export const BACKEND_VERSION = '1.9.7'
+
+export function runtimePaths(env = process.env) {
+  const codexHome = resolve(env.CODEX_HOME || join(homedir(), '.codex'))
+  if (env.AURORIX_DATA_DIR && !isAbsolute(env.AURORIX_DATA_DIR)) {
+    throw new Error('AURORIX_DATA_DIR 必须是绝对路径')
+  }
+  const dataDir = env.AURORIX_DATA_DIR || join(codexHome, 'aurorix-agentbook')
+  return {
+    codexHome,
+    dataDir,
+    cacheDir: join(dataDir, 'runtime-cache'),
+    configFile: join(dataDir, 'settings.json'),
+    bookRoot: join(dataDir, 'book'),
+  }
+}
+
+export function backendFor(paths = runtimePaths()) {
+  return createBackend({
+    root: paths.bookRoot,
+    home: paths.cacheDir,
+    version: BACKEND_VERSION,
+    pinned: true,
+  })
+}
+
+export async function readSettings(paths) {
+  let data
+  try {
+    data = JSON.parse(await readFile(paths.configFile, 'utf8'))
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error
+    data = {}
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('Aurorix 设置文件必须是 JSON 对象')
+  const maxContextBytes = data.maxContextBytes ?? 8000
+  if (!Number.isInteger(maxContextBytes) || maxContextBytes < 1024 || maxContextBytes > 96000) {
+    throw new Error('maxContextBytes 必须是 1024 至 96000 之间的整数')
+  }
+  const attachmentRoots = data.attachmentRoots ?? []
+  if (!Array.isArray(attachmentRoots) || attachmentRoots.some(root => typeof root !== 'string' || !isAbsolute(root))) {
+    throw new Error('attachmentRoots 必须是绝对路径列表')
+  }
+  return {
+    attachmentRoots,
+    injectSnapshot: data.injectSnapshot === true,
+    includeIndex: data.includeIndex === true,
+    maxContextBytes,
+  }
+}
+
+const snapshots = new WeakMap()
+
+export async function snapshotFor(backend, paths = runtimePaths(), { force = false } = {}) {
+  let enabled = false
+  try {
+    const settings = await readSettings(paths)
+    enabled = settings.injectSnapshot
+    // Initialize only this plugin's pinned, private library before fingerprinting it.
+    await mkdir(paths.dataDir, { mode: 0o700, recursive: true })
+    const signature = () => createHash('sha256')
+      .update(JSON.stringify([librarySignature(paths.bookRoot), settings]))
+      .digest('hex')
+    const before = signature()
+    const cached = snapshots.get(backend)
+    if (!force && before === cached?.signature) return { ...cached.value, ageSeconds: Math.floor((Date.now() - cached.at) / 1000) }
+    const build = () => buildSnapshot(backend.list.bind(backend), { ...settings, cluster: false })
+    let built = await build()
+    let current = signature()
+    if (current !== before) {
+      built = await build()
+      if (signature() !== current) throw new Error('快照读取期间记忆库已变动，请刷新')
+    }
+    const text = built.stats.total ? built.text : ''
+    const value = {
+      ...built,
+      enabled,
+      bytes: Buffer.byteLength(text),
+      text,
+      revision: built.projection.revision,
+      changed: Boolean(cached && cached.signature !== current),
+      ageSeconds: 0,
+    }
+    snapshots.set(backend, { signature: current, at: Date.now(), value })
+    return value
+  } catch (error) {
+    return { enabled, bytes: 0, text: '', error: error.message, changed: false }
+  }
+}

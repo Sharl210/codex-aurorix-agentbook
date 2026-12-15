@@ -1,0 +1,11 @@
+/dist/
+/node_modules/
+/.cache/
+__pycache__/
+*.py[cod]
+/.codex/
+/.env
+/.env.*
+*.log
+/plugins/codex-aurorix-agentbook/vendor/abook-*
+!/plugins/codex-aurorix-agentbook/vendor/abook-aarch64-linux-android

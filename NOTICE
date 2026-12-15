@@ -1,0 +1,8 @@
+codex-aurorix-agentbook ports components from Sharl210/dsh-aurorix-agentbook
+1.18.0 (404e4bb8fd7d3a9bb1f10e867ae9e5c342358ca2).
+Copyright (c) 2026 Aurorix Drakos. The upstream MIT license is included in LICENSE.
+
+Each platform package contains the matching asset from Sharl210/abook v1.9.7.
+The upstream source declares license = "MIT" in Cargo.toml.
+https://github.com/Sharl210/abook/blob/v1.9.7/Cargo.toml
+https://github.com/Sharl210/abook/releases/tag/v1.9.7

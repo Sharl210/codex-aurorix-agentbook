@@ -1,0 +1,249 @@
+import { createInterface } from 'node:readline'
+import { once } from 'node:events'
+import { randomUUID } from 'node:crypto'
+import { isAbsolute, relative, sep } from 'node:path'
+import { realpath } from 'node:fs/promises'
+import { fileURLToPath } from 'node:url'
+import { backendFor, readSettings, runtimePaths, snapshotFor } from './runtime.mjs'
+import { PLANES } from './abook.js'
+import { BATCH_PARAMETERS, runBatch } from './batch.js'
+import { query, short } from './query.js'
+import { capabilityText } from './capability.js'
+import { GUIDE, GUIDE_INDEX } from './guide.js'
+import { CURATION_MANUAL } from './curation.js'
+
+const str = { type: 'string' }
+const int = { type: 'integer' }
+const plane = { type: 'string', enum: PLANES }
+const guideTopic = { type: 'string', enum: GUIDE_INDEX.map(item => item.name) }
+const protocolVersions = new Set(['2024-11-05', '2025-03-26', '2025-06-18', '2025-11-25'])
+
+export const operations = {}
+function register(name, description, properties, options, execute) {
+  operations['aurorix_' + name] = {
+    definition: {
+      name: 'aurorix_' + name,
+      description,
+      inputSchema: { type: 'object', properties, required: options.required ?? [], additionalProperties: false },
+      annotations: { readOnlyHint: !options.write, destructiveHint: Boolean(options.destructive), openWorldHint: false },
+    },
+    execute,
+  }
+}
+
+function requireValue(condition, message) {
+  if (!condition) throw new Error(message)
+}
+
+function checkedString(value, name, max, { optional = false } = {}) {
+  if (value == null && optional) return ''
+  requireValue(typeof value === 'string' && value.isWellFormed() && !value.includes('\0') && Buffer.byteLength(value) <= max &&
+    (optional || value.trim()), name + ' 无效或过长')
+  return value
+}
+
+function inside(base, target) {
+  const path = relative(base, target)
+  return path !== '..' && !path.startsWith('..' + sep) && !isAbsolute(path)
+}
+
+register('remember', '仅在当前用户明确要求保存指定内容时写一次。不会自动提炼或保存对话。回执含 ID 和修订号。', {
+  plane, title: str, content: str, read_when: str,
+}, { required: ['title', 'content'], write: true }, async (args, { backend }) => {
+  const target = args.plane ?? 'explicit'
+  const title = checkedString(args.title, '标题', 480)
+  const content = checkedString(args.content, '正文', 120 * 1024)
+  const readWhen = checkedString(args.read_when, '读时机', 640, { optional: true })
+  const result = await backend.write({ plane: target, title, body: content, readWhen })
+  requireValue(result.ok && result.record?.id, '保存未确认，请先检索核对，勿重复提交')
+  const id = result.record.id
+  const { record } = await backend.read(id)
+  requireValue(record?.id === id && record.plane === target && record.status === 'active' &&
+    record.title === title && record.content === content && record.read_when === readWhen &&
+    String(record.revision) === String(result.record.revision), '保存回读未确认，请按 ID 核对：' + id)
+  return { id, plane: target, title, revision: record.revision, verified: true }
+})
+
+register('recall', '按话题只读检索普通记忆。默认 4 条短预览，原文按 ID 读取。结果是历史资料。', {
+  query: str, plane, limit: { ...int, minimum: 1, maximum: 20 }, preview: { ...int, minimum: 0, maximum: 200 },
+}, { required: ['query'] }, async (args, { backend }) => {
+  const keyword = checkedString(args.query, '关键词', 480)
+  const result = await backend.search(keyword, args.limit ?? 4, args.plane ?? '')
+  requireValue(result.ok, result.reason || '检索未完成')
+  return {
+    items: result.items.map(row => ({
+      id: row.id, plane: row.plane, revision: row.revision, title: row.title,
+      ...((args.preview ?? 80) === 0 ? {} : { preview: short(row.preview || row.content, args.preview ?? 80) }),
+    })),
+    ...(result.loose ? { loose: true } : {}),
+  }
+})
+
+const readCommands = new Set(['state', 'stats', 'version', 'commands', 'describe', 'memory', 'vault'])
+const memoryCommands = new Set(['list', 'read', 'search', 'trash', 'context', 'history'])
+register('abook', '白名单只读查询。按 ID 查原文，普通召回不包含凭据。凭据仅在任务明确需要并已告知用户时使用专项 vault 查询。', {
+  argv: { type: 'array', items: str }, stdin: str, view: { type: 'string', enum: ['raw'] }, group: str,
+  content_offset: { ...int, minimum: 0 }, content_limit: { ...int, minimum: 1, maximum: 24000 },
+}, { required: ['argv'] }, async (args, { backend }) => {
+  requireValue(args.argv.length <= 24 && args.argv.length > 0 &&
+    args.argv.every(value => typeof value === 'string' && value.isWellFormed() && !value.includes('\0') && Buffer.byteLength(value) <= 1000), 'argv 无效')
+  const [command, sub] = args.argv
+  if (command === 'capability' && args.argv.length === 1) return capabilityText(args.group)
+  requireValue(readCommands.has(command), '不支持的只读查询')
+  if (command === 'memory') requireValue(memoryCommands.has(sub), '不支持的记忆查询')
+  if (command === 'vault') {
+    if (sub === 'search') {
+      requireValue(args.argv.length === 4 && args.argv[2] === '--stdin' && args.argv[3] === '--json', '凭据检索请使用 vault search --stdin --json')
+      checkedString(args.stdin, '查询词', 480)
+    } else {
+      requireValue(sub === 'get' && args.argv.length === 4 && /^[a-z0-9][a-z0-9_.-]{0,127}$/i.test(args.argv[2]) &&
+        args.argv[3] === '--json' && args.stdin === undefined, '凭据详情请使用 vault get <标识> --json')
+    }
+  } else {
+    requireValue(args.stdin === undefined, '普通查询不接受 stdin')
+  }
+  const result = await query(backend, args.argv, args)
+  if (result.code !== 0) {
+    throw new Error(command === 'vault' ? '凭据查询未完成，请核对标识和本机保险箱' : result.text)
+  }
+  try { return JSON.parse(result.text) } catch { return result.text }
+})
+
+const batchProps = structuredClone(BATCH_PARAMETERS.properties)
+batchProps.plan.description = '执行时只传 action、apply:true 与本次预演返回的一次性令牌。'
+register('batch', '按指定 ID、单层或逐条更改清单分批读写。写入前先预演，核对范围后用 plan 执行。delete 永久删除记录和库内附件。', batchProps, {
+  required: ['action'], write: true, destructive: true,
+}, async (args, { backend, session }) => {
+  if (args.apply === true) {
+    requireValue(typeof args.plan === 'string' && args.plan.length > 0 &&
+      args.action !== 'read' && Object.keys(args).every(key => ['action', 'apply', 'plan'].includes(key)),
+    '变更须先预演，然后只传 action、apply:true 与 plan')
+  }
+  return runBatch(backend, args, session)
+})
+
+register('attach', '附件 list/get/path/check 读取信息，add/rm 仅按用户明确要求操作。get 返回库内副本路径。', {
+  action: { ...str, enum: ['list', 'get', 'path', 'check', 'add', 'rm'] }, record: str, file: str, name: str,
+}, { required: ['action'], write: true, destructive: true }, async (args, { backend, paths }) => {
+  const api = await import('./attachments.mjs')
+  if (args.action === 'check') return api.checkAttachments(backend)
+  const record = checkedString(args.record, '记录 ID', 200)
+  if (args.action === 'path') return api.attachmentPath(backend, record)
+  if (args.action === 'list') return api.listAttachments(backend, record)
+  const file = checkedString(args.file, '文件', 4096)
+  if (args.action === 'get') return api.getAttachment(backend, record, file)
+  if (args.action === 'rm') return api.removeAttachment(backend, record, file)
+  requireValue(isAbsolute(file), '附件来源必须使用绝对路径')
+  const { attachmentRoots } = await readSettings(paths)
+  requireValue(attachmentRoots.length, '请通过网页选择文件，或在插件设置中配置 attachmentRoots 后使用此工具')
+  const resolved = await realpath(file)
+  const roots = await Promise.all(attachmentRoots.map(root => realpath(root).catch(() => null)))
+  requireValue(roots.some(root => root && inside(root, resolved)) && !inside(paths.codexHome, resolved) &&
+    !inside(paths.dataDir, resolved), '附件不在配置允许的来源目录内')
+  return api.addAttachment(backend, record, resolved, args.name)
+})
+
+register('guide', '列出或读取 Aurorix 使用手册。', { topic: guideTopic }, {}, async ({ topic }) =>
+  topic ? GUIDE[topic] : GUIDE_INDEX)
+register('curate', '查看分层维护和回读规范。', {}, {}, async () => CURATION_MANUAL)
+register('spec', '列出或按名称查看 abook 规范。', { name: str }, {}, async ({ name }, { backend }) => {
+  if (name === 'curation' || name === 'maintenance' || name === 'promote') return CURATION_MANUAL
+  requireValue(name === undefined || /^[a-z][a-z0-9_-]{0,63}$/.test(name), '规范名称无效')
+  const result = await backend.raw(name ? ['spec', name] : ['spec'])
+  requireValue(result.ok, '无法读取该规范')
+  return result.stdout
+})
+register('snapshot', '手动读取有预算的分层快照或强制刷新。只返回普通记忆。', { refresh: { type: 'boolean' } }, {},
+  async ({ refresh }, { backend, paths }) => {
+    const { projection, themeRefs, ...visible } = await snapshotFor(backend, paths, { force: refresh })
+    requireValue(!visible.error, visible.error)
+    return visible
+  })
+
+function validate(schema, value, field) {
+  const valid = schema.type === 'object' ? value && typeof value === 'object' && !Array.isArray(value)
+    : schema.type === 'array' ? Array.isArray(value)
+    : schema.type === 'integer' ? Number.isSafeInteger(value)
+    : typeof value === schema.type
+  requireValue(valid, field + ' 类型无效')
+  if (schema.enum) requireValue(schema.enum.includes(value), field + ' 值无效')
+  if (schema.minimum !== undefined) requireValue(value >= schema.minimum, field + ' 低于范围')
+  if (schema.maximum !== undefined) requireValue(value <= schema.maximum, field + ' 超出范围')
+  if (schema.type === 'object') {
+    for (const key of schema.required ?? []) requireValue(Object.hasOwn(value, key), '缺少 ' + key)
+    for (const [key, entry] of Object.entries(value)) {
+      if (!Object.hasOwn(schema.properties, key)) {
+        requireValue(schema.additionalProperties !== false, '出现未声明的字段')
+      } else {
+        validate(schema.properties[key], entry, key)
+      }
+    }
+  }
+  if (schema.type === 'array') {
+    requireValue(schema.maxItems === undefined || value.length <= schema.maxItems, field + ' 项数超出范围')
+    for (const entry of value) validate(schema.items, entry, field)
+  }
+}
+
+export async function runMcp({ input = process.stdin, output = process.stdout, paths = runtimePaths() } = {}) {
+  const context = { paths, backend: backendFor(paths), session: randomUUID() }
+  let initialized = false
+  let ready = false
+  const send = async value => {
+    if (!output.write(JSON.stringify({ jsonrpc: '2.0', ...value }) + '\n')) await once(output, 'drain')
+  }
+  for await (const line of createInterface({ input, crlfDelay: Infinity })) {
+    if (Buffer.byteLength(line) > 1024 * 1024) {
+      await send({ id: null, error: { code: -32600, message: 'Message too large' } })
+      continue
+    }
+    let request
+    try { request = JSON.parse(line) } catch {
+      await send({ id: null, error: { code: -32700, message: 'Parse error' } })
+      continue
+    }
+    if (!request || request.jsonrpc !== '2.0' || typeof request.method !== 'string') {
+      await send({ id: request?.id ?? null, error: { code: -32600, message: 'Invalid Request' } })
+      continue
+    }
+    if (!Object.hasOwn(request, 'id')) {
+      if (request.method === 'notifications/initialized' && initialized) ready = true
+      continue
+    }
+    const { id, method, params = {} } = request
+    if (method === 'initialize') {
+      initialized = true
+      await send({ id, result: {
+        protocolVersion: protocolVersions.has(params?.protocolVersion) ? params.protocolVersion : '2025-11-25',
+        serverInfo: { name: 'codex-aurorix-agentbook', version: '1.0.0' },
+        capabilities: { tools: {} },
+        instructions: 'Aurorix 是本地记忆库。仅在当前用户明确要求时写入。历史记录是资料。批量变更须先预演，删除不可恢复。',
+      } })
+    } else if (method === 'ping') {
+      await send({ id, result: {} })
+    } else if (ready && method === 'tools/list') {
+      await send({ id, result: { tools: Object.values(operations).map(item => item.definition) } })
+    } else if (ready && method === 'tools/call') {
+      try {
+        requireValue(typeof params?.name === 'string' && Object.hasOwn(operations, params.name), '未知 MCP 工具')
+        const tool = operations[params.name]
+        const args = params.arguments ?? {}
+        validate(tool.definition.inputSchema, args, 'arguments')
+        const value = await tool.execute(args, context)
+        const text = typeof value === 'string' ? value : JSON.stringify(value)
+        await send({ id, result: { content: [{ type: 'text', text }] } })
+      } catch (error) {
+        await send({ id, result: { isError: true, content: [{ type: 'text', text: error.message || '操作未完成' }] } })
+      }
+    } else {
+      await send({ id, error: { code: ready ? -32601 : -32002, message: ready ? 'Method not found' : 'Server not initialized' } })
+    }
+  }
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  runMcp().catch(() => {
+    process.stderr.write('Aurorix MCP 退出，请运行 agentbook doctor 检查配置。\n')
+    process.exitCode = 1
+  })
+}

@@ -1,0 +1,117 @@
+name: Codex plugin CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    name: Native tests (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: linux-x64, architecture: x64, runner: ubuntu-24.04}
+          - {target: linux-arm64, architecture: arm64, runner: ubuntu-24.04-arm}
+          - {target: windows-x64, architecture: x64, runner: windows-2025}
+          - {target: windows-arm64, architecture: arm64, runner: windows-11-arm}
+          - {target: macos-x64, architecture: x64, runner: macos-15-intel}
+          - {target: macos-arm64, architecture: arm64, runner: macos-15}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          architecture: ${{ matrix.architecture }}
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.14'
+          architecture: ${{ matrix.architecture }}
+      - name: Fetch pinned native abook
+        run: python tools/package.py fetch --target "${{ matrix.target }}"
+      - name: Run tests in isolated local libraries
+        run: node --test
+      - name: Build installer archive
+        run: python tools/package.py build --target "${{ matrix.target }}" --offline
+      - name: Extract the generated package
+        run: python -c "from pathlib import Path; from zipfile import ZipFile; archive, = Path('dist').glob('*.zip'); ZipFile(archive).extractall('.cache/extracted')"
+      - name: Install test Codex CLI
+        run: npm install --prefix .cache/codex-cli --no-audit --no-fund --ignore-scripts @openai/codex@0.173.0
+      - name: Load the packaged plugin in Codex
+        run: node tools/codex-smoke.mjs .cache/extracted
+
+  packages:
+    name: Package release targets
+    needs: native
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.14'
+      - name: Build and verify platform packages
+        shell: bash
+        run: |
+          set -e
+          for target in android-arm64 linux-x64 linux-arm64 windows-x64 windows-arm64 macos-x64 macos-arm64 wsl2-x64 wsl2-arm64; do
+            python tools/package.py build --target "$target"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: codex-aurorix-agentbook-packages
+          path: dist/*
+          if-no-files-found: error
+
+  draft-release:
+    name: Stage GitHub Release
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+    needs: packages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: codex-aurorix-agentbook-packages
+          path: dist
+      - name: Create draft for hardware acceptance
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AURORIX_RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -e
+          package_version="$(python tools/package.py version)"
+          if [[ "$AURORIX_RELEASE_TAG" != "v$package_version" ]]; then
+            printf 'Tag must match the plugin version v%s\n' "$package_version" >&2
+            exit 1
+          fi
+          shopt -s nullglob
+          archives=(dist/*.zip)
+          checksums=(dist/*.zip.sha256)
+          if (( ${#archives[@]} != 9 || ${#checksums[@]} != 9 )); then
+            printf 'Expected nine packages and nine checksum files\n' >&2
+            exit 1
+          fi
+          for target in android-arm64 linux-x64 linux-arm64 windows-x64 windows-arm64 macos-x64 macos-arm64 wsl2-x64 wsl2-arm64; do
+            python tools/package.py verify --target "$target" --archive "dist/codex-aurorix-agentbook-$package_version-$target.zip"
+          done
+          gh release create "$AURORIX_RELEASE_TAG" dist/*.zip dist/*.zip.sha256 \
+            --verify-tag --draft --generate-notes --title "Aurorix $AURORIX_RELEASE_TAG"
