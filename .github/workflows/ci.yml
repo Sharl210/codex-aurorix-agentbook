@@ -6,6 +6,11 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Verify a published release by tag (leave blank for branch CI)
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -29,6 +34,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+          ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.sha }}
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '24'
@@ -65,10 +71,13 @@ jobs:
     needs: native
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    outputs:
+      stage_draft: ${{ steps.release.outputs.stage_draft }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+          ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.sha }}
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.14'
@@ -84,6 +93,65 @@ jobs:
           for target in android-arm64 linux-x64 linux-arm64 windows-x64 windows-arm64 macos-x64 macos-arm64 wsl2-x64 wsl2-arm64; do
             python tools/package.py build --target "$target"
           done
+      - name: Verify existing release assets
+        if: (github.ref_type == 'tag' && startsWith(github.ref_name, 'v')) || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+        id: release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          AURORIX_RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+          AURORIX_VERIFY_ONLY: ${{ github.event_name == 'workflow_dispatch' }}
+        run: |
+          set -euo pipefail
+          version="$(python tools/package.py version)"
+          if [[ "$AURORIX_RELEASE_TAG" != "v$version" ]]; then
+            printf 'Tag must match the plugin version v%s\n' "$version" >&2
+            exit 1
+          fi
+          # A successful response with no matching release permits staging.
+          release_id="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
+            --jq ".[] | select(.tag_name == \"$AURORIX_RELEASE_TAG\") | .id")"
+          if [[ -z "$release_id" ]]; then
+            if [[ "$AURORIX_VERIFY_ONLY" == true ]]; then
+              printf 'Published release %s does not exist\n' "$AURORIX_RELEASE_TAG" >&2
+              exit 1
+            fi
+            echo 'stage_draft=true' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ ! "$release_id" =~ ^[0-9]+$ ]]; then
+            printf 'Expected one release for %s\n' "$AURORIX_RELEASE_TAG" >&2
+            exit 1
+          fi
+          if [[ "$AURORIX_VERIFY_ONLY" == true ]]; then
+            draft="$(gh api "repos/$GH_REPO/releases/$release_id" --jq .draft)"
+            if [[ "$draft" != false ]]; then
+              printf 'Release %s is still a draft\n' "$AURORIX_RELEASE_TAG" >&2
+              exit 1
+            fi
+          fi
+          gh api --paginate "repos/$GH_REPO/releases/$release_id/assets?per_page=100" \
+            --jq '.[] | .name' | LC_ALL=C sort > release-assets.txt
+          printf '%s\n' dist/* | sed 's|^dist/||' | LC_ALL=C sort > expected-assets.txt
+          diff -u expected-assets.txt release-assets.txt
+          gh release download "$AURORIX_RELEASE_TAG" --repo "$GH_REPO" --dir published \
+            --pattern "codex-aurorix-agentbook-$version-*.zip" \
+            --pattern "codex-aurorix-agentbook-$version-*.zip.sha256"
+
+          # The v1.2.1 installers shipped with these verified MSVC builds.
+          # Fresh native Windows tests still build and exercise their own binaries.
+          if [[ "$AURORIX_RELEASE_TAG" == v1.2.1 ]]; then
+            vendor=plugins/codex-aurorix-agentbook/vendor
+            printf '%s  %s\n' 84a2223d32559473d264a7fc62ac4cb91c384d748e42b2520e2a8dd52d8b4e96 \
+              abook-x86_64-pc-windows-msvc.exe > "$vendor/abook-x86_64-pc-windows-msvc.exe.sha256"
+            printf '%s  %s\n' f5e80d5298d558bb525af17d6a22367aba933b75ec849db6adab0bce87b29135 \
+              abook-aarch64-pc-windows-msvc.exe > "$vendor/abook-aarch64-pc-windows-msvc.exe.sha256"
+          fi
+          for target in android-arm64 linux-x64 linux-arm64 windows-x64 windows-arm64 macos-x64 macos-arm64 wsl2-x64 wsl2-arm64; do
+            python tools/package.py verify --target "$target" \
+              --archive "published/codex-aurorix-agentbook-$version-$target.zip"
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: codex-aurorix-agentbook-packages
@@ -92,7 +160,7 @@ jobs:
 
   draft-release:
     name: Stage GitHub Release
-    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+    if: github.event_name == 'push' && github.ref_type == 'tag' && needs.packages.outputs.stage_draft == 'true'
     needs: packages
     runs-on: ubuntu-24.04
     timeout-minutes: 8
@@ -115,9 +183,10 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           AURORIX_RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          set -e
+          set -euo pipefail
           package_version="$(python tools/package.py version)"
           if [[ "$AURORIX_RELEASE_TAG" != "v$package_version" ]]; then
             printf 'Tag must match the plugin version v%s\n' "$package_version" >&2
@@ -133,5 +202,12 @@ jobs:
           for target in android-arm64 linux-x64 linux-arm64 windows-x64 windows-arm64 macos-x64 macos-arm64 wsl2-x64 wsl2-arm64; do
             python tools/package.py verify --target "$target" --archive "dist/codex-aurorix-agentbook-$package_version-$target.zip"
           done
+          # A write token can see drafts. Recheck after the read-only package job.
+          release_id="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
+            --jq ".[] | select(.tag_name == \"$AURORIX_RELEASE_TAG\") | .id")"
+          if [[ -n "$release_id" ]]; then
+            printf 'Release %s already exists. Verify it with a manual release_tag run.\n' "$AURORIX_RELEASE_TAG" >&2
+            exit 1
+          fi
           gh release create "$AURORIX_RELEASE_TAG" dist/*.zip dist/*.zip.sha256 \
             --verify-tag --draft --generate-notes --title "Aurorix $AURORIX_RELEASE_TAG"
