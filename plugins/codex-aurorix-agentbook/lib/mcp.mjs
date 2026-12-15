@@ -3,6 +3,7 @@ import { once } from 'node:events'
 import { randomUUID } from 'node:crypto'
 import { isAbsolute, relative, sep } from 'node:path'
 import { realpath } from 'node:fs/promises'
+import { realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { backendFor, readSettings, runtimePaths, snapshotFor } from './runtime.mjs'
 import { PLANES } from './abook.js'
@@ -241,7 +242,16 @@ export async function runMcp({ input = process.stdin, output = process.stdout, p
   }
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+const isEntrypoint = () => {
+  if (typeof import.meta.main === 'boolean') return import.meta.main
+  if (!process.argv[1]) return false
+  try {
+    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1])
+  } catch {
+    return false
+  }
+}
+if (isEntrypoint()) {
   runMcp().catch(() => {
     process.stderr.write('Aurorix MCP 退出，请运行 agentbook doctor 检查配置。\n')
     process.exitCode = 1

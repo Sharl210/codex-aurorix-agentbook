@@ -29,7 +29,7 @@ node ./plugins/codex-aurorix-agentbook/scripts/agentbook.mjs run
 - 对话中说「请记住这条：每次交付都附上测试结果」，或「召回报表格式」。工具返回记录 ID、平面和修订号。
 - 在应用或 `run` 启动后，从另一终端执行 `node ./plugins/codex-aurorix-agentbook/scripts/agentbook.mjs open`。Android 使用上面的 `"$AURORIX_NODE"`。浏览器打开本机 **`http://127.0.0.1:5210/aurorix/`**，并用一次性入口完成登录。端口已被占用时先用 `doctor` 查看状态。对话工具可继续使用。
 - 网页支持六层浏览、搜索、编辑、附件、保险箱和快照预览。普通记忆删除会永久移除该记录及其库内附件副本。聊天和原始附件仍在原处。
-- 使用 `snapshot on` 启用会话快照，再按 Codex 提示审查并信任插件钩子。默认仅按需召回。快照正文只来自 `soul`、`profile` 和 `explicit`，其余层给出条数与版本。内置 Codex 记忆的设置由用户管理。
+- 使用 `snapshot on` 启用会话快照，在 Codex 的 `/hooks` 中审查并信任 Aurorix 的两个钩子，再开一个新会话。默认仅按需召回。新会话、恢复和压缩重建时注入当前全量快照，提交后续消息时只补变更。快照正文只来自 `soul`、`profile` 和 `explicit`，其余层给出条数与版本。内置 Codex 记忆的设置由用户管理。
 - 用 `doctor --check-backend` 检查安装和库格式。通过对话添加附件前，用 `settings.json` 的 `attachmentRoots` 指定允许的绝对路径。网页可直接从文件选择器选文件。用 `update`、`rollback`、`uninstall` 管理程序。卸载保留记忆库。
 
 记忆默认保存在本机的 `$CODEX_HOME/aurorix-agentbook/book`，未设置 `CODEX_HOME` 时使用用户目录下的 `.codex`。使用 `export <新目录>` 生成普通记忆和附件的传输目录。用 `import <导出目录>` 导入到尚未创建的目标库。Windows 和 WSL 2 分别保存各自的数据，可用导出导入迁移，保险箱不随普通记录传输。

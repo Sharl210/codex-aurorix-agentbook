@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
@@ -54,7 +55,16 @@ async function main() {
   return hookResult(JSON.parse(body))
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+const isEntrypoint = () => {
+  if (typeof import.meta.main === 'boolean') return import.meta.main
+  if (!process.argv[1]) return false
+  try {
+    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1])
+  } catch {
+    return false
+  }
+}
+if (isEntrypoint()) {
   main().then(result => process.stdout.write(JSON.stringify(result) + '\n')).catch(() => {
     process.stdout.write(JSON.stringify({ systemMessage: 'Aurorix 快照未加载，请检查本地设置。' }) + '\n')
   })

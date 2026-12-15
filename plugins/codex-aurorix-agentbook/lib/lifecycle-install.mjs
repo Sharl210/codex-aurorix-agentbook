@@ -156,48 +156,58 @@ async function stageProgram(paths, target) {
   // replacement still reads from an independent path before any rename.
   await mkdir(join(target, '.agents/plugins'), { recursive: true, mode: 0o700 })
   await mkdir(dest, { recursive: true, mode: 0o700 })
-  for (const name of ['plugin.json', 'mcp.json', 'package.json', 'LICENSE', 'icon.svg', 'lib', 'hooks', 'skills', 'locale', 'vendor', 'scripts']) {
+  for (const name of ['package.json', 'LICENSE', 'icon.svg', 'lib', 'hooks', 'skills', 'locale', 'vendor', 'scripts']) {
     const source = join(src, name)
     try { await access(source) } catch (error) { if (error.code === 'ENOENT' && name === 'skills') continue; throw error }
     await cp(source, join(dest, name), { recursive: true, dereference: false })
   }
-  if (process.platform === 'android') {
-    await rm(join(dest, 'scripts', 'node-launcher'), { force: true })
-  }
+  // Codex 0.173 reads MCP from portable manifests but skips their hooks.
+  // Publish both capabilities through its compatible local installation format.
   const node = cliTools().node
-  const mcpFile = join(dest, 'mcp.json')
-  const mcp = await jsonFile(mcpFile)
-  const quoteSh = value => "'" + value.replaceAll("'", "'\"'\"'") + "'"
-  if (process.platform === 'android') {
-    const launcher = join(dest, 'scripts', 'node-launcher')
-    await writeFile(launcher, '#!/system/bin/sh\nexec ' + quoteSh(node) + ' "$@"\n', { mode: 0o700, flag: 'wx' })
-    mcp.mcpServers[server].command = './scripts/node-launcher'
-  } else {
-    mcp.mcpServers[server].command = 'node'
-  }
-  // Exec with an argv vector, so this is a literal path, even on Windows.
-  mcp.mcpServers[server].env = { CODEX_HOME: paths.codexHome }
-  if (process.env.AURORIX_DATA_DIR) mcp.mcpServers[server].env.AURORIX_DATA_DIR = paths.dataDir
-  await atomicWrite(mcpFile, jsonText(mcp), 0o600)
+  const portable = await jsonFile(join(src, 'plugin.json'))
+  const manifest = portable ?? await jsonFile(join(src, '.codex-plugin/plugin.json'))
+  await mkdir(join(dest, '.codex-plugin'), { mode: 0o700 })
+  await atomicWrite(join(dest, '.codex-plugin/plugin.json'), jsonText({
+    name: manifest.name,
+    version: manifest.version,
+    description: manifest.description,
+    license: manifest.license,
+    keywords: manifest.keywords,
+    interface: portable ? portable.extensions['com.openai'].interface : manifest.interface,
+    mcpServers: './.mcp.json',
+    hooks: './hooks/hooks.json',
+  }), 0o600)
+
+  const installedMain = file => join(pluginDir(root), 'lib', file)
+  // In the legacy manifest commands are executable paths and arguments are
+  // argv entries for the stable MCP entry point.
+  const pathEnv = { CODEX_HOME: paths.codexHome }
+  if (process.env.AURORIX_DATA_DIR) pathEnv.AURORIX_DATA_DIR = paths.dataDir
+  await atomicWrite(join(dest, '.mcp.json'), jsonText({
+    mcpServers: {
+      [server]: { command: node, args: [installedMain('mcp.mjs')], env: pathEnv },
+    },
+  }), 0o600)
+
   const hooksFile = join(dest, 'hooks', 'hooks.json')
   const hooks = await jsonFile(hooksFile)
-  if (hooks) {
-    const hookPath = '${PLUGIN_ROOT}/lib/hook.mjs'
-    for (const groups of Object.values(hooks.hooks)) {
-      for (const group of groups) for (const hook of group.hooks) {
-        if (process.platform === 'win32') {
-          // Invoke the hook by absolute installed path through PowerShell.
-          // No path interpolation happens within the PowerShell single quotes.
-          const literal = value => "'" + value.replaceAll("'", "''") + "'"
-          const script = '& ' + literal(node) + ' ' + literal(join(pluginDir(root), 'lib', 'hook.mjs'))
-          hook.commandWindows = 'powershell.exe -NoProfile -NonInteractive -EncodedCommand ' + Buffer.from(script, 'utf16le').toString('base64')
-        } else {
-          hook.command = quoteSh(node) + ' "' + hookPath + '"'
-        }
+  // Execute the hook from the cache covered by Codex's bundle trust digest.
+  const unixQuote = value => "'" + value.replaceAll("'", "'\"'\"'") + "'"
+  const windowsQuote = value => "'" + value.replaceAll("'", "''") + "'"
+  for (const groups of Object.values(hooks.hooks)) {
+    for (const group of groups) for (const hook of group.hooks) {
+      if (process.platform === 'win32') {
+        const assignments = Object.entries(pathEnv).map(([key, value]) => '$env:' + key + ' = ' + windowsQuote(value))
+        const invoke = '& ' + windowsQuote(node) + " (Join-Path $env:PLUGIN_ROOT 'lib/hook.mjs')"
+        const script = [...assignments, invoke, 'exit $LASTEXITCODE'].join('\n')
+        hook.commandWindows = 'powershell.exe -NoProfile -NonInteractive -EncodedCommand ' + Buffer.from(script, 'utf16le').toString('base64')
+      } else {
+        const assignments = Object.entries(pathEnv).map(([key, value]) => key + '=' + unixQuote(value))
+        hook.command = [...assignments, unixQuote(node), '"${PLUGIN_ROOT:?}/lib/hook.mjs"'].join(' ')
       }
     }
-    await atomicWrite(hooksFile, jsonText(hooks), 0o600)
   }
+  await atomicWrite(hooksFile, jsonText(hooks), 0o600)
   await writeFile(join(target, '.agents/plugins/marketplace.json'), jsonText(writeMarketplace()), { mode: 0o600 })
 }
 
@@ -240,7 +250,7 @@ async function probePlugin(paths, deadline = 10000) {
         try { reply = JSON.parse(line) } catch { continue }
         if (reply.id === 0 && reply.result) {
           send({ method: 'initialized' })
-          send({ id: 1, method: 'mcpServerStatus/list', params: { detail: 'toolsAndAuthOnly' } })
+          send({ id: 1, method: 'mcpServerStatus/list', params: { serverName: server, detail: 'toolsAndAuthOnly' } })
         }
         if (reply.id === 1) return finish(Object.values(reply.result?.data || []).some(
           entry => Object.hasOwn(entry?.tools ?? {}, 'aurorix_remember')))
