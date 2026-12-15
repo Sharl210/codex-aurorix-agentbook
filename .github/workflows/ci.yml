@@ -27,7 +27,7 @@ jobs:
           - {target: windows-x64, architecture: x64, runner: windows-2025}
           - {target: windows-arm64, architecture: arm64, runner: windows-11-arm}
           - {target: macos-x64, architecture: x64, runner: macos-15-intel}
-          - {target: macos-arm64, architecture: arm64, runner: macos-15}
+          - {target: macos-arm64, architecture: arm64, runner: macos-26}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 18
     steps:
