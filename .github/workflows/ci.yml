@@ -38,7 +38,11 @@ jobs:
           python-version: '3.14'
           architecture: ${{ matrix.architecture }}
       - name: Fetch pinned native abook
+        if: runner.os != 'Windows'
         run: python tools/package.py fetch --target "${{ matrix.target }}"
+      - name: Build and smoke-test patched Windows abook
+        if: runner.os == 'Windows'
+        run: python tools/build-windows-abook.py --target "${{ matrix.target }}" --out plugins/codex-aurorix-agentbook/vendor
       - name: Run tests in isolated local libraries
         run: node --test
       - name: Build installer archive
@@ -49,6 +53,12 @@ jobs:
         run: npm install --prefix .cache/codex-cli --no-audit --no-fund --ignore-scripts @openai/codex@0.173.0
       - name: Load the packaged plugin in Codex
         run: node tools/codex-smoke.mjs .cache/extracted
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: runner.os == 'Windows'
+        with:
+          name: abook-${{ matrix.target }}
+          path: plugins/codex-aurorix-agentbook/vendor/abook-*-pc-windows-msvc.exe*
+          if-no-files-found: error
 
   packages:
     name: Package release targets
@@ -62,6 +72,11 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.14'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: abook-windows-*
+          merge-multiple: true
+          path: plugins/codex-aurorix-agentbook/vendor
       - name: Build and verify platform packages
         shell: bash
         run: |
@@ -91,6 +106,11 @@ jobs:
         with:
           name: codex-aurorix-agentbook-packages
           path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: abook-windows-*
+          merge-multiple: true
+          path: plugins/codex-aurorix-agentbook/vendor
       - name: Create draft for hardware acceptance
         shell: bash
         env:

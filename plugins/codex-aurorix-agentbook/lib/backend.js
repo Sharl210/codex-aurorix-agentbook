@@ -50,9 +50,8 @@ export function assetName(platform = process.platform, arch = process.arch, isAn
     if (arch === 'x64') return 'abook-x86_64-apple-darwin'
   }
   if (platform === 'win32') {
-    if (arch === 'x64') return 'abook-x86_64-pc-windows-gnullvm.exe'
-    if (arch === 'arm64') return 'abook-aarch64-pc-windows-gnullvm.exe'
-    if (arch === 'ia32') return 'abook-i686-pc-windows-gnullvm.exe'
+    if (arch === 'x64') return 'abook-x86_64-pc-windows-msvc.exe'
+    if (arch === 'arm64') return 'abook-aarch64-pc-windows-msvc.exe'
   }
   return undefined
 }
@@ -153,7 +152,8 @@ export async function ensureBackend(options = {}) {
     )
   }
   const want = options.version ?? packageVersion()
-  const lines = readFileSync(joinPath(VENDOR_DIR, 'SHA256SUMS'), 'utf8').split(/\r?\n/)
+  const checksumFile = process.platform === 'win32' ? asset + '.sha256' : 'SHA256SUMS'
+  const lines = readFileSync(joinPath(VENDOR_DIR, checksumFile), 'utf8').split(/\r?\n/)
   const checksum = lines.map(line => line.trim().split(/\s+/)).find(([hash, name]) => /^[a-f0-9]{64}$/.test(hash) && name?.replace(/^\*/, '') === asset)?.[0]
   if (!checksum) throw backendError('missing-checksum', '后端没有已固定的 SHA-256')
   const digest = bytes => createHash('sha256').update(bytes).digest('hex')

@@ -24,8 +24,8 @@ TARGETS = {
     "android-arm64": "abook-aarch64-linux-android",
     "linux-x64": "abook-x86_64-unknown-linux-musl",
     "linux-arm64": "abook-aarch64-unknown-linux-musl",
-    "windows-x64": "abook-x86_64-pc-windows-gnullvm.exe",
-    "windows-arm64": "abook-aarch64-pc-windows-gnullvm.exe",
+    "windows-x64": "abook-x86_64-pc-windows-msvc.exe",
+    "windows-arm64": "abook-aarch64-pc-windows-msvc.exe",
     "macos-x64": "abook-x86_64-apple-darwin",
     "macos-arm64": "abook-aarch64-apple-darwin",
 }
@@ -74,6 +74,17 @@ def backend_asset(target):
     return TARGETS[WSL_TARGETS.get(target, target)]
 
 
+def asset_checksum(asset):
+    if asset.endswith("-pc-windows-msvc.exe"):
+        sidecar = clean_file(PLUGIN / "vendor" / (asset + ".sha256"))
+        line = sidecar.read_text(encoding="ascii").strip()
+        match = re.fullmatch(r"([a-f0-9]{64})  " + re.escape(asset), line)
+        if not match:
+            raise ValueError(f"invalid Windows build checksum for {asset}")
+        return match[1]
+    return sums()[asset]
+
+
 def verified(data, name, expected):
     if len(data) > MAX_ASSET_BYTES or sha256(data) != expected:
         raise ValueError(f"SHA-256 mismatch for {name}")
@@ -82,7 +93,9 @@ def verified(data, name, expected):
 
 def load_asset(target, offline=False):
     name = backend_asset(target)
-    wanted = sums()[name]
+    if target.startswith("windows-") and not (VENDOR / name).is_file():
+        raise ValueError(f"build {target} via tools/build-windows-abook.py before packaging")
+    wanted = asset_checksum(name)
     destination = VENDOR / name
     if destination.is_symlink():
         raise ValueError(f"unexpected symlink: {destination}")
@@ -117,6 +130,8 @@ def package_paths(asset):
     paths = list(ROOT_FILES)
     paths += [PLUGIN / relative for relative in PLUGIN_FILES]
     paths.append(PLUGIN / "vendor" / asset)
+    if asset.endswith("-pc-windows-msvc.exe"):
+        paths.append(PLUGIN / "vendor" / (asset + ".sha256"))
     documentation = ROOT / "docs"
     if documentation.is_dir():
         paths += [p.relative_to(ROOT) for p in documentation.glob("*.md") if not p.name.startswith(".")]
@@ -164,7 +179,7 @@ def metadata_for(target):
         "runtime_target": WSL_TARGETS.get(target, target),
         "abook_version": ABOOK_VERSION,
         "abook_asset": asset,
-        "abook_sha256": sums()[asset],
+        "abook_sha256": asset_checksum(asset),
     }
 
 

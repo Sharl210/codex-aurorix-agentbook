@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -83,6 +83,7 @@ async function inventory() {
 }
 
 try {
+  await mkdir(env.CODEX_HOME)
   console.log(command(['--version']).trim())
   command(['plugin', 'marketplace', 'add', marketplace])
   command(['plugin', 'add', 'codex-aurorix-agentbook@aurorix-local'])
