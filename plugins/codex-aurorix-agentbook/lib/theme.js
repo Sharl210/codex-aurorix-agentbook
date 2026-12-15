@@ -57,7 +57,7 @@ export function createThemeClient(backend, options = {}) {
     if (identityPromise !== undefined) return identityPromise
     identityPromise = (async () => {
       if (backend === undefined) return ''
-      const r = await backend.raw(['--version'])
+      const r = await backend.raw(['--version'], { timeoutMs: Math.min(timeoutMs, 1500) })
       return String(r?.stdout ?? '').trim()
     })()
     return identityPromise
@@ -80,7 +80,7 @@ export function createThemeClient(backend, options = {}) {
       const cached = readProbeCache(options.cachePath, key)
       if (cached !== undefined) return cached
 
-      const described = await backend.raw(['describe', 'theme-members', '--json'])
+      const described = await backend.raw(['describe', 'theme-members', '--json'], { timeoutMs: Math.min(timeoutMs, 1500) })
       let answer
       if (described?.ok === true) {
         // 新契约在簇上带稳定 id，`theme-members --cluster <id>` 才能精确展开。

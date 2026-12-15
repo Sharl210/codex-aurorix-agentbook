@@ -60,7 +60,7 @@ test('真实 MCP 跨进程保存和复读，批量预演、修订冲突、转层
   let first = await startMcp(paths)
   try {
     const list = await first.request('tools/list')
-    assert.equal(list.tools.length, 9)
+    assert.equal(list.tools.length, 12)
     const noHit = await first.call('recall', { query: '合成关键字' })
     assert.equal(noHit.error, false, JSON.stringify(noHit))
     assert.deepEqual(noHit.value.items, [])
@@ -130,6 +130,75 @@ test('全新安装默认注入全量和差量，且尊重显式关闭', { timeou
   await writeFile(paths.configFile, JSON.stringify({ injectSnapshot: false }))
   assert.deepEqual(await hookResult(event, paths), {})
   assert.deepEqual(await hookResult(submit, paths), {})
+})
+
+test('按需句云使用 abook 聚类，可展开，并在成员改动时只发送索引变更', { timeout: 90000 }, async t => {
+  const paths = await sandbox(t)
+  const book = backendFor(paths)
+  const marker = '下层合成正文，仅按 ID 阅读'
+  const titles = [
+    ['long_term', 'Android release install build compatibility for demo Aurora module installer baseline'],
+    ['episodic', 'Android release install build compatibility for demo Aurora module installer retest'],
+    ['episodic', 'Android release install build compatibility checklist for demo Aurora module installer'],
+    ['long_term', '离线果树灌溉田野日志'],
+    ['rules', '合成规则标题'],
+  ]
+  const ids = []
+  for (const [plane, title] of titles) {
+    const saved = await book.write({ plane, title, body: marker })
+    assert.equal(saved.ok, true, saved.reason)
+    ids.push(saved.record.id)
+  }
+  const resident = '只在基线展示的合成正文'
+  const saved = await book.write({ plane: 'profile', title: '合成常驻', body: resident })
+  assert.equal(saved.ok, true, saved.reason)
+  const mcp = await startMcp(paths)
+  try {
+    const plain = await mcp.call('snapshot', {})
+    assert.equal(plain.error, false)
+    assert.equal(plain.value.stats.folded, 0)
+    for (const [, title] of titles) assert.ok(!plain.value.text.includes(title))
+    const indexed = await mcp.call('snapshot', { includeIndex: true })
+    assert.equal(indexed.error, false, JSON.stringify(indexed.value))
+    assert.equal(indexed.value.stats.folded, 3)
+    assert.match(indexed.value.text, /句云/)
+    assert.ok(indexed.value.text.includes(titles[3][1]))
+    assert.ok(indexed.value.text.includes(titles[4][1]))
+    assert.ok(!indexed.value.text.includes(marker))
+    assert.ok(!indexed.value.text.includes(titles[0][1]))
+    await assert.rejects(stat(paths.configFile), { code: 'ENOENT' })
+
+    await writeFile(paths.configFile, JSON.stringify({ includeIndex: true }))
+    const event = { session_id: 'theme-test', hook_event_name: 'SessionStart', source: 'startup' }
+    const parseFrame = answer => JSON.parse(answer.hookSpecificOutput.additionalContext.split('\n')[2])
+    const frame = parseFrame(await hookResult(event, paths))
+    const [code] = frame.put.theme[0]
+    assert.match(code, /^[A-Za-z0-9_-]{8}$/)
+    const stamp = indexed.value.text.match(/"theme-open","([a-f0-9]{12})"/)[1]
+    for (const argv of [['theme-open-id', code], ['theme-open', stamp, '1']]) {
+      const expanded = await mcp.call('abook', { argv })
+      assert.equal(expanded.error, false, JSON.stringify(expanded.value))
+      const [cluster] = expanded.value.clusters
+      assert.deepEqual(new Set(cluster.members.map(row => row.id)), new Set(ids.slice(0, 3)))
+      assert.doesNotMatch(JSON.stringify(expanded.value), new RegExp(marker))
+    }
+    const submit = { ...event, hook_event_name: 'UserPromptSubmit' }
+    assert.deepEqual(await hookResult(submit, paths), {})
+    const nextTitle = '给试验果园设计合成滴灌日程'
+    const { record } = await book.read(ids[3])
+    const update = await book.update({ id: record.id, revision: record.revision, title: nextTitle })
+    assert.equal(update.ok, true, update.reason)
+    const result = await hookResult(submit, paths)
+    assert.match(result.hookSpecificOutput.additionalContext, /aurorix-memory delta/)
+    assert.ok(!result.hookSpecificOutput.additionalContext.includes(resident))
+    const delta = parseFrame(result)
+    assert.equal(delta.drop.long_term.length, 1)
+    assert.equal(delta.put.long_term[0][1], nextTitle)
+    assert.equal(delta.put.profile, undefined)
+    assert.deepEqual(await hookResult(submit, paths), {})
+  } finally {
+    await mcp.close()
+  }
 })
 
 test('导出导入保留原始 ID 和附件，验证清单并拒绝覆盖现有库', { timeout: 90000 }, async t => {

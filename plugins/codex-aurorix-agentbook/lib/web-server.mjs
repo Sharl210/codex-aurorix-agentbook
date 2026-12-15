@@ -37,13 +37,13 @@ function reply(response, status, data) {
   response.end(JSON.stringify(data))
 }
 
-export async function startWebPanel({ backend, injectInfo, port = 5210 } = {}) {
+export async function startWebPanel({ backend, injectInfo, snapshotBudget, port = 5210 } = {}) {
   if (!backend) throw new TypeError('A web panel backend is required')
   let origin
   let closing
   const tickets = new Map()
   const sessions = new Map()
-  const panel = createWebHandler({ backend, injectInfo })
+  const panel = createWebHandler({ backend, injectInfo, snapshotBudget })
   const sockets = new Set()
   const server = createServer({
     headersTimeout: 8_000,

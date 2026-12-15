@@ -1,0 +1,667 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Aurorix Memory</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --paper: #fbfcfb;
+      --surface: #f0f4f1;
+      --ink: #172820;
+      --muted: #485c50;
+      --rule: #c9d4cc;
+      --accent: #165844;
+      --accent-ink: #ffffff;
+      --danger: #9b342a;
+      --sans: system-ui, "Segoe UI", sans-serif;
+      --reading: Georgia, "Noto Serif CJK SC", "Songti SC", serif;
+    }
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --paper: #181f1c;
+      --surface: #242f29;
+      --ink: #e8efe9;
+      --muted: #acbdb1;
+      --rule: #3d4d43;
+      --accent: #9bdbbd;
+      --accent-ink: #11271e;
+      --danger: #ffa89e;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme]) {
+        --paper: #181f1c;
+        --surface: #242f29;
+        --ink: #e8efe9;
+        --muted: #acbdb1;
+        --rule: #3d4d43;
+        --accent: #9bdbbd;
+        --accent-ink: #11271e;
+        --danger: #ffa89e;
+      }
+    }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      font-size: 14px;
+      line-height: 1.5;
+      color: var(--ink);
+      background: var(--paper);
+    }
+    main { max-width: 68rem; margin: 0 auto; padding: 1rem clamp(.75rem, 4vw, 1.75rem); }
+    h1, h2, p { margin: 0; }
+    h1 { font-size: 1.1rem; font-weight: 650; margin-block-end: .8rem; }
+    h2 { font-family: var(--reading); font-size: clamp(1.3rem, 4vw, 1.8rem); letter-spacing: -.015em; }
+    button, input, select {
+      min-width: 0;
+      max-width: 100%;
+      min-height: 44px;
+      border-radius: .45rem;
+      color: inherit;
+      font: inherit;
+    }
+    input, select { background: var(--paper); width: 100%; border: 1px solid var(--rule); padding-inline: .65rem; }
+    button { background: var(--surface); border: 1px solid var(--rule); padding: .4rem .8rem; cursor: pointer; }
+    button:disabled { opacity: .55; cursor: default; }
+    button:hover:not(:disabled) { border-color: var(--accent); }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
+    .quiet { color: var(--accent); background: transparent; }
+    .fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 11rem) auto; align-items: end; gap: .65rem; }
+    .fields label { display: block; font-size: .85rem; font-weight: 600; padding-block-end: .2rem; }
+    .feedback { color: var(--muted); padding-block: .55rem; }
+    .feedback:empty, #result-count:empty { display: none; }
+    .feedback[data-error="true"] { color: var(--danger); }
+    #result-count { color: var(--muted); font-size: .85rem; margin-block: .65rem .35rem; }
+    #results { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--rule); }
+    #results:empty { border-top: 0; }
+    #pagination { display: flex; justify-content: space-between; gap: .65rem; margin-block-start: .65rem; flex-wrap: wrap; }
+    #results li { border-bottom: 1px solid var(--rule); }
+    #results button {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      column-gap: .5rem;
+      width: 100%;
+      text-align: start;
+      background: transparent;
+      border: 0;
+      border-radius: 0;
+      padding: .7rem .5rem;
+    }
+    #results button:hover { background: var(--surface); }
+    .result-title { font-weight: 650; overflow-wrap: anywhere; }
+    .layer { justify-self: end; color: var(--accent); font-size: .82rem; }
+    .excerpt { grid-column: 1 / -1; color: var(--muted); font-size: .88rem; overflow-wrap: anywhere; white-space: pre-wrap; }
+    .record-head, .record-footer { display: flex; align-items: center; gap: .65rem; flex-wrap: wrap; }
+    .record-head { padding-block-end: .8rem; margin-block-end: .75rem; border-block-end: 1px solid var(--rule); }
+    #record-title { overflow-wrap: anywhere; flex: 1 1 12rem; }
+    #record-meta, #record-progress { color: var(--muted); font-size: .85rem; }
+    #record-meta { white-space: pre-wrap; overflow-wrap: anywhere; margin-block-end: .6rem; }
+    #record-body {
+      font: 1rem/1.65 var(--reading);
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      overflow-y: auto;
+      max-height: 27rem;
+      max-width: 76ch;
+      margin: 0;
+      padding: .1rem .2rem .35rem;
+    }
+    .record-footer { margin-block-start: .55rem; }
+    @media (max-width: 480px) {
+      .fields { grid-template-columns: minmax(0, 1fr) auto; gap: .45rem; }
+      .query-field { grid-column: 1 / -1; }
+      input, select { font-size: 16px; }
+    }
+  </style>
+</head>
+<body>
+  <main id="app">
+    <section id="search-view" aria-labelledby="title">
+      <h1 id="title" tabindex="-1">Memory</h1>
+      <div id="search-form" class="fields" role="search" aria-label="Search memories">
+        <div class="query-field">
+          <label id="query-label" for="query">Keyword</label>
+          <input id="query" type="search" autocomplete="off" enterkeyhint="search">
+        </div>
+        <div>
+          <label id="plane-label" for="plane">Layer</label>
+          <select id="plane"><option value="">All layers</option></select>
+        </div>
+        <button id="search" class="primary" type="button" disabled>Search</button>
+      </div>
+      <p id="result-count" role="status" tabindex="-1"></p>
+      <ul id="results" aria-label="Search results"></ul>
+      <nav id="pagination" aria-label="Results pages" hidden>
+        <button id="previous-page" type="button" class="quiet">Previous page</button>
+        <button id="next-page" type="button" class="quiet">Next page</button>
+      </nav>
+    </section>
+    <section id="record-view" aria-labelledby="record-title" hidden>
+      <div class="record-head">
+        <button id="back" type="button" class="quiet">Back to results</button>
+        <h2 id="record-title" tabindex="-1"></h2>
+      </div>
+      <p id="record-meta" hidden></p>
+      <pre id="record-body" tabindex="0" hidden></pre>
+      <div class="record-footer">
+        <p id="record-progress" role="status"></p>
+        <button id="load-more" type="button" hidden>Load more</button>
+        <button id="reopen" type="button" class="quiet" hidden>Reopen record</button>
+      </div>
+    </section>
+    <p id="feedback" class="feedback" aria-live="polite" aria-atomic="true"></p>
+  </main>
+  <script>
+    (() => {
+      'use strict'
+      const labels = {
+        zh: {
+          title: '记忆库', query: '关键词', plane: '平面', all: '全部平面', search: '搜索', results: '搜索结果',
+          back: '返回结果', more: '继续读取', reopen: '重新打开', useWhen: '何时读取', recordBody: '记忆正文',
+          connecting: '正在连接记忆库…', loading: '正在读取…', cancelled: '读取已取消。',
+          unsupported: '当前客户端无法打开此面板。可以在对话中使用记忆检索。',
+          initial: '输入关键词，或选择一个平面浏览。', empty: '未找到匹配的记忆。', untitled: '无标题',
+          searchError: '搜索失败，请重试。', readError: '读取失败，请重试。',
+          previousPage: '上一页', nextPage: '下一页', pages: '搜索结果分页',
+          conflict: '记录已更新。请重新打开，从最新版开头阅读。',
+          not_found: '这条记录已不存在。', invalid_offset: '无法继续读取。请重新打开。',
+          count: (start, end, total) => '第 ' + start + '–' + end + ' 条，共 ' + total + ' 条',
+          progress: (shown, total) => '已读取 ' + shown + ' / ' + total + ' 字符',
+          loose: '包含相关匹配',
+          planes: { soul: '自身原则', rules: '硬规则', profile: '用户画像', explicit: '明确要点', long_term: '长期事实', episodic: '事件记录' },
+        },
+        en: {
+          title: 'Memory', query: 'Keyword', plane: 'Layer', all: 'All layers', search: 'Search', results: 'Search results',
+          back: 'Back to results', more: 'Load more', reopen: 'Reopen record', useWhen: 'Read when', recordBody: 'Memory text',
+          connecting: 'Connecting to the memory library…', loading: 'Loading…', cancelled: 'The request was cancelled.',
+          unsupported: 'This client cannot open the panel. You can search your memories in the conversation.',
+          initial: 'Enter a keyword or choose a layer to browse.', empty: 'No matching memories.', untitled: 'Untitled',
+          searchError: 'Search failed. Try again.', readError: 'Could not read the memory. Try again.',
+          previousPage: 'Previous page', nextPage: 'Next page', pages: 'Results pages',
+          conflict: 'This memory changed. Reopen it to read the latest version from the beginning.',
+          not_found: 'This memory is no longer available.', invalid_offset: 'Could not continue reading. Reopen the memory.',
+          count: (start, end, total) => start + '–' + end + ' of ' + total + ' results',
+          progress: (shown, total) => shown + ' of ' + total + ' characters loaded',
+          loose: 'Includes related matches',
+          planes: { soul: 'Principles', rules: 'Rules', profile: 'Profile', explicit: 'Explicit', long_term: 'Long-term', episodic: 'Episodes' },
+        },
+      }
+      const $ = id => document.getElementById(id)
+      const parentWindow = window.parent
+      const protocolVersion = '2026-01-26'
+      const pending = new Map()
+      const number = value => new Intl.NumberFormat(document.documentElement.lang).format(value)
+      const validPlane = value => typeof value === 'string' && Object.hasOwn(labels.en.planes, value)
+      const validNumber = value => Number.isSafeInteger(value) && value >= 0
+      const validRevision = value => validNumber(value) && value > 0
+      const validId = value => typeof value === 'string' && value.length > 0
+      const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+      let messages = labels.en
+      let language
+      let parentOrigin
+      let nextId = 0
+      let ready = false
+      let destroyed = false
+      let generation = 0
+      let startedSearch = false
+      let initialResultSeen = false
+      let feedbackKey = 'connecting'
+      let feedbackError = false
+      let searchView
+      let searching = false
+      let selected
+      let record
+      let recordProgress = 0
+      let recordError
+      let reading = false
+
+      function feedback(key = '', error = false) {
+        feedbackKey = key
+        feedbackError = error
+        $('feedback').textContent = key ? messages[key] : ''
+        $('feedback').dataset.error = String(error)
+      }
+
+      function setContext(context = {}) {
+        if (!object(context)) return
+        if (context.theme === 'light' || context.theme === 'dark') {
+          document.documentElement.dataset.theme = context.theme
+        }
+        if (language && typeof context.locale !== 'string') return
+        const locale = typeof context.locale === 'string' ? context.locale : navigator.language
+        const next = /^zh(?:[-_]|$)/i.test(locale) ? 'zh' : 'en'
+        if (next === language) return
+        const plane = $('plane').value
+        language = next
+        messages = labels[next]
+        document.documentElement.lang = next === 'zh' ? 'zh-CN' : 'en'
+        document.title = 'Aurorix · ' + messages.title
+        for (const [id, key] of Object.entries({
+          title:'title', 'query-label':'query', 'plane-label':'plane', search:'search', back:'back',
+          'load-more':'more', reopen:'reopen', 'previous-page':'previousPage', 'next-page':'nextPage',
+        })) $(id).textContent = messages[key]
+        $('search-form').setAttribute('aria-label', messages.results)
+        $('results').setAttribute('aria-label', messages.results)
+        $('pagination').setAttribute('aria-label', messages.pages)
+        $('record-body').setAttribute('aria-label', messages.recordBody)
+        $('plane').replaceChildren()
+        for (const [name, text] of [['', messages.all], ...Object.entries(messages.planes)]) {
+          const option = document.createElement('option')
+          option.value = name
+          option.textContent = text
+          $('plane').append(option)
+        }
+        $('plane').value = plane
+        feedback(feedbackKey, feedbackError)
+        if (searchView) renderResults()
+        if (record) renderRecord()
+      }
+
+      // MCP Apps transmits structured JSON-RPC messages through the embedding parent.
+      // Opaque iframe origins require "*" for outgoing messages. Incoming messages
+      // must always come from that parent, with the observed origin kept stable.
+      function send(message) {
+        parentWindow.postMessage({ jsonrpc: '2.0', ...message },
+          parentOrigin && parentOrigin !== 'null' ? parentOrigin : '*')
+      }
+
+      function request(method, params, timeout = 15_000) {
+        if (destroyed) return Promise.reject(new Error('Bridge closed'))
+        const id = 'aurorix-' + ++nextId
+        return new Promise((resolve, reject) => {
+          const timer = setTimeout(() => {
+            pending.delete(id)
+            reject(new Error('Host did not respond'))
+          }, timeout)
+          pending.set(id, {
+            method,
+            finish(error, value) {
+              clearTimeout(timer)
+              if (error) reject(error)
+              else resolve(value)
+            },
+          })
+          try { send({ id, method, params }) }
+          catch (error) {
+            clearTimeout(timer)
+            pending.delete(id)
+            reject(error)
+          }
+        })
+      }
+
+      function payload(result) {
+        if (!object(result)) return
+        const data = result._meta?.aurorix
+        if (object(data)) return data
+        if (object(result.structuredContent)) return result.structuredContent
+      }
+
+      function toolError(result, fallback) {
+        const error = payload(result)?.error
+        return typeof error === 'string' && ['conflict', 'not_found', 'invalid_offset'].includes(error) ? error : fallback
+      }
+
+      function searchData(data) {
+        if (data?.view !== 'search' || typeof data.query !== 'string' || !Array.isArray(data.items)
+            || !data.items.every(row => object(row) && validId(row.id) && validPlane(row.plane)
+              && typeof row.title === 'string' && (row.revision == null || validRevision(row.revision))
+              && (row.preview == null || typeof row.preview === 'string'))) return false
+        const { offset = 0, total = data.items.length, previous_offset, next_offset } = data
+        return validNumber(offset) && validNumber(total) && offset + data.items.length <= total
+          && (previous_offset == null || (validNumber(previous_offset) && previous_offset < offset))
+          && (next_offset == null || (validNumber(next_offset)
+            && next_offset > offset && next_offset >= offset + data.items.length && next_offset < total))
+      }
+
+      function recordData(data, id, offset) {
+        if (data?.view !== 'record' || data.id !== id || !validPlane(data.plane) || !validRevision(data.revision)
+            || typeof data.title !== 'string' || typeof data.content !== 'string' || data.offset !== offset
+            || !validNumber(data.total) || data.total < offset) return false
+        const end = offset + Array.from(data.content).length
+        return end <= data.total
+          && (data.next_offset === null ? end === data.total
+            : validNumber(data.next_offset) && data.next_offset === end && end > offset && end < data.total)
+      }
+
+      function renderResults() {
+        $('results').replaceChildren()
+        const { items, total = items.length, offset = 0, loose } = searchView
+        $('result-count').textContent = items.length
+          ? messages.count(number(offset + 1), number(offset + items.length), number(total))
+            + (loose ? ' · ' + messages.loose : '')
+          : ''
+        for (const row of items) {
+          const item = document.createElement('li')
+          const button = document.createElement('button')
+          const title = document.createElement('span')
+          const plane = document.createElement('span')
+          button.type = 'button'
+          title.className = 'result-title'
+          title.textContent = row.title || messages.untitled
+          plane.className = 'layer'
+          plane.textContent = messages.planes[row.plane]
+          button.append(title, plane)
+          if (row.preview) {
+            const preview = document.createElement('span')
+            preview.className = 'excerpt'
+            preview.textContent = row.preview
+            button.append(preview)
+          }
+          button.addEventListener('click', () => openRecord(row, button))
+          item.append(button)
+          $('results').append(item)
+        }
+        renderPagination()
+      }
+
+      function renderPagination() {
+        const hasPrevious = validNumber(searchView?.previous_offset)
+        const hasNext = validNumber(searchView?.next_offset)
+        $('pagination').hidden = !hasPrevious && !hasNext
+        $('previous-page').disabled = searching || !hasPrevious
+        $('next-page').disabled = searching || !hasNext
+      }
+
+      function applySearch(data, updateInputs = true) {
+        searchView = data
+        if (updateInputs) {
+          $('query').value = data.query
+          $('plane').value = validPlane(data.plane) ? data.plane : ''
+        }
+        renderResults()
+        feedback(data.items.length ? '' : data.query || validPlane(data.plane) ? 'empty' : 'initial')
+      }
+
+      function search() {
+        void searchPage({ query: $('query').value.trim(), plane: $('plane').value, offset: 0 })
+      }
+
+      function changePage(direction) {
+        const offset = searchView?.[direction + '_offset']
+        if (searching || !validNumber(offset)) return
+        void searchPage({ query: searchView.query, plane: searchView.plane, offset, moving: true })
+      }
+
+      async function searchPage({ query, plane, offset, moving = false }) {
+        if (!ready) return
+        const current = ++generation
+        startedSearch = true
+        if (!query && !plane) {
+          searching = false
+          applySearch({view:'search', query:'', items:[], total:0})
+          $('results').removeAttribute('aria-busy')
+          return
+        }
+        searching = true
+        renderPagination()
+        $('results').setAttribute('aria-busy', 'true')
+        feedback('loading')
+        try {
+          const fetchPage = async pageOffset => {
+            const result = await request('tools/call', {
+              name: 'aurorix_panel_search',
+              arguments: { query, ...(validPlane(plane) && { plane }), offset: pageOffset },
+            })
+            const received = payload(result)
+            if (result?.isError || !searchData(received)) throw new Error('Search failed')
+            return received
+          }
+          let data = await fetchPage(offset)
+          if (current !== generation) return
+          if (offset > 0 && !data.items.length) {
+            data = await fetchPage(0)
+            if (current !== generation) return
+          }
+          applySearch(data, !moving && $('query').value.trim() === query && $('plane').value === plane)
+          if (moving) $(data.items.length ? 'result-count' : 'title').focus()
+        } catch {
+          if (current === generation) feedback('searchError', true)
+        } finally {
+          if (current === generation) {
+            searching = false
+            renderPagination()
+            $('results').removeAttribute('aria-busy')
+          }
+        }
+      }
+
+      function renderRecord() {
+        $('record-title').textContent = record.title || messages.untitled
+        const when = typeof record.read_when === 'string' && record.read_when
+          ? '\n' + messages.useWhen + ' · ' + record.read_when : ''
+        $('record-meta').textContent = messages.planes[record.plane] + ' · r' + record.revision + when
+        $('record-meta').hidden = false
+        $('record-progress').textContent = messages.progress(number(recordProgress), number(record.total))
+      }
+
+      function goBack() {
+        const button = selected?.button
+        ++generation
+        selected = record = undefined
+        reading = false
+        $('record-body').textContent = ''
+        $('record-view').hidden = true
+        $('search-view').hidden = false
+        feedback(searchView?.items.length ? '' : 'initial')
+        if (button?.isConnected) button.focus()
+        else $('title').focus()
+      }
+
+      function openRecord(row, button) {
+        if (searching) return
+        selected = { id:row.id, title:row.title, button }
+        record = undefined
+        recordError = undefined
+        recordProgress = 0
+        $('search-view').hidden = true
+        $('record-view').hidden = false
+        $('record-title').textContent = row.title || messages.untitled
+        $('record-meta').hidden = true
+        $('record-progress').textContent = ''
+        $('record-body').textContent = ''
+        $('record-body').scrollTop = 0
+        $('record-body').hidden = true
+        $('load-more').hidden = true
+        $('reopen').hidden = true
+        $('record-title').focus()
+        void readRecord({ restart:true })
+      }
+
+      async function readRecord({ restart = false } = {}) {
+        if (!ready || !selected || reading) return
+        const id = selected.id
+        const revision = restart ? undefined : record?.revision
+        const offset = restart ? 0 : record?.next_offset
+        if (!validNumber(offset)) return
+        const current = ++generation
+        reading = true
+        recordError = undefined
+        $('load-more').disabled = true
+        $('reopen').disabled = true
+        $('record-body').setAttribute('aria-busy', 'true')
+        feedback('loading')
+        try {
+          const result = await request('tools/call', {
+            name: 'aurorix_panel_read',
+            arguments: { id, offset, ...(revision !== undefined && { revision }) },
+          })
+          if (current !== generation) return
+          const page = payload(result)
+          if (result?.isError) {
+            recordError = toolError(result, 'readError')
+            feedback(recordError, true)
+            return
+          }
+          if (!recordData(page, id, offset)) {
+            recordError = 'readError'
+            feedback(recordError, true)
+            return
+          }
+          if (!restart && (page.revision !== revision || page.total !== record.total)) {
+            recordError = 'conflict'
+            feedback(recordError, true)
+            return
+          }
+          const body = $('record-body')
+          if (restart) {
+            body.textContent = page.content
+            body.scrollTop = 0
+          } else {
+            body.append(document.createTextNode(page.content))
+          }
+          recordProgress = offset + Array.from(page.content).length
+          record = page
+          body.hidden = false
+          renderRecord()
+          feedback()
+        } catch {
+          if (current === generation) {
+            recordError = 'readError'
+            feedback(recordError, true)
+          }
+        } finally {
+          if (current === generation) {
+            reading = false
+            $('record-body').removeAttribute('aria-busy')
+            const requiresReopen = ['conflict', 'invalid_offset'].includes(recordError)
+            $('load-more').hidden = requiresReopen || recordError === 'not_found' || !validNumber(record?.next_offset)
+            $('reopen').hidden = recordError === 'not_found' || !(requiresReopen || (recordError && !record))
+            $('load-more').disabled = false
+            $('reopen').disabled = false
+            if (recordError === 'not_found' || requiresReopen) {
+              $('record-body').textContent = ''
+              $('record-body').hidden = true
+              $('record-meta').hidden = true
+              $('record-progress').textContent = ''
+              record = undefined
+              if (requiresReopen) $('reopen').focus()
+              else $('back').focus()
+            } else if (!restart && $('load-more').hidden) {
+              $('record-body').focus()
+            }
+          }
+        }
+      }
+
+      window.addEventListener('message', event => {
+        if (event.source !== parentWindow || parentWindow === window
+            || (parentOrigin !== undefined && event.origin !== parentOrigin)) return
+        const message = event.data
+        if (!object(message) || message.jsonrpc !== '2.0') return
+        if (!Object.hasOwn(message, 'method') && pending.has(message.id)) {
+          const operation = pending.get(message.id)
+          pending.delete(message.id)
+          if (operation.method === 'ui/initialize' && object(message.result) && !message.error) {
+            parentOrigin = event.origin
+          }
+          operation.finish(message.error && new Error('Host request failed'), message.result)
+          return
+        }
+        if (!ready || destroyed) return
+        const { method, params } = message
+        if (Object.hasOwn(message, 'id')) {
+          if (method === 'ping' || method === 'ui/resource-teardown') send({ id:message.id, result:{} })
+          else send({ id:message.id, error:{ code:-32601, message:'Method not found' } })
+          if (method === 'ui/resource-teardown') {
+            destroyed = true
+            ready = false
+            ++generation
+            for (const operation of pending.values()) operation.finish(new Error('Bridge closed'))
+            pending.clear()
+            searchView = selected = record = undefined
+            $('query').value = ''
+            $('results').replaceChildren()
+            $('record-title').textContent = ''
+            $('record-meta').textContent = ''
+            $('record-body').textContent = ''
+            $('app').hidden = true
+          }
+          return
+        }
+        if (method === 'ui/notifications/host-context-changed') setContext(params)
+        if (startedSearch || initialResultSeen) return
+        if (method === 'ui/notifications/tool-input' && object(params?.arguments)) {
+          const { query, plane } = params.arguments
+          if (typeof query === 'string') $('query').value = query
+          if (validPlane(plane)) $('plane').value = plane
+        } else if (method === 'ui/notifications/tool-result') {
+          initialResultSeen = true
+          const data = payload(params)
+          if (params?.isError || !searchData(data)) feedback('searchError', true)
+          else applySearch(data)
+        } else if (method === 'ui/notifications/tool-cancelled') {
+          initialResultSeen = true
+          feedback('cancelled')
+        }
+      })
+
+      $('search').addEventListener('click', search)
+      $('query').addEventListener('keydown', event => {
+        if (event.key === 'Enter' && !event.isComposing && event.keyCode !== 229) {
+          event.preventDefault()
+          search()
+        }
+      })
+      $('plane').addEventListener('change', search)
+      $('previous-page').addEventListener('click', () => changePage('previous'))
+      $('next-page').addEventListener('click', () => changePage('next'))
+      $('back').addEventListener('click', goBack)
+      $('load-more').addEventListener('click', () => readRecord())
+      $('reopen').addEventListener('click', () => readRecord({ restart:true }))
+      $('record-view').addEventListener('keydown', event => {
+        if (event.key === 'Escape' && !event.isComposing) {
+          event.preventDefault()
+          goBack()
+        }
+      })
+      setContext()
+
+      async function connect() {
+        if (parentWindow === window) {
+          feedback('unsupported', true)
+          return
+        }
+        try {
+          const result = await request('ui/initialize', {
+            protocolVersion,
+            appInfo: { name:'Aurorix Memory', version:'1.0.0' },
+            appCapabilities: { availableDisplayModes:['inline', 'fullscreen'] },
+          }, 8000)
+          if (result?.protocolVersion !== protocolVersion) throw new Error('Unsupported protocol')
+          setContext(result.hostContext)
+          ready = true
+          $('search').disabled = false
+          feedback('initial')
+          send({ method:'ui/notifications/initialized' })
+          if (typeof ResizeObserver === 'undefined') return
+          let width, height
+          const observer = new ResizeObserver(() => {
+            const bounds = $('app').getBoundingClientRect()
+            const nextWidth = Math.ceil(bounds.width)
+            const nextHeight = Math.ceil(bounds.height)
+            if (destroyed) observer.disconnect()
+            else if (nextWidth !== width || nextHeight !== height) {
+              width = nextWidth
+              height = nextHeight
+              send({ method:'ui/notifications/size-changed', params:{ width, height } })
+            }
+          })
+          observer.observe($('app'))
+        } catch {
+          ready = false
+          $('search').disabled = true
+          feedback('unsupported', true)
+        }
+      }
+
+      void connect()
+    })()
+  </script>
+</body>
+</html>

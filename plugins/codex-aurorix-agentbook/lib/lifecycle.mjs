@@ -2,7 +2,9 @@ import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { createServer, createConnection } from 'node:net'
 import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { backendFor, runtimePaths, snapshotFor } from './runtime.mjs'
+import { backendFor, runtimePaths, snapshotFor, SNAPSHOT_PREAMBLE, SNAPSHOT_PREAMBLE_BYTES } from './runtime.mjs'
+import { memoryFrame } from './memory-context.js'
+import { getSnapshotBudget, setSnapshotBudget } from './lifecycle-install.mjs'
 import { startWebPanel } from './web-server.mjs'
 
 export const PANEL_PORT = 5210
@@ -82,7 +84,17 @@ export async function startApplicationPanel({ paths = runtimePaths(), port = PAN
   const panel = await startWebPanel({
     backend,
     port,
-    injectInfo: () => snapshotFor(backend, paths),
+    snapshotBudget: {
+      read: () => getSnapshotBudget(paths),
+      write: bytes => setSnapshotBudget(paths, bytes),
+    },
+    injectInfo: async ({ force } = {}) => {
+      const snapshot = await snapshotFor(backend, paths, { force, reservedBytes: SNAPSHOT_PREAMBLE_BYTES, themeTimeoutMs: 3000 })
+      const { enabled, error, projection, stats } = snapshot
+      if (error || !enabled || !stats?.total) return { enabled, error, text: '', bytes: 0, omitted: 0 }
+      const text = SNAPSHOT_PREAMBLE + memoryFrame([], projection)
+      return { enabled, text, bytes: Buffer.byteLength(text), omitted: projection.omitted, stats }
+    },
   })
   const token = randomBytes(32).toString('hex')
   const nonce = randomBytes(8).toString('hex')

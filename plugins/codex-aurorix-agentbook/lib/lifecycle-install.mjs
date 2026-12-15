@@ -4,7 +4,7 @@ import { access, cp, mkdir, readFile, realpath, rename, rm, stat, writeFile } fr
 import { join, normalize } from 'node:path'
 import { homedir } from 'node:os'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { backendFor, readSettings, runtimePaths } from './runtime.mjs'
+import { backendFor, checkSnapshotBudget, readSettings, runtimePaths, snapshotBudget } from './runtime.mjs'
 
 const project = 'codex-aurorix-agentbook'
 const marketplace = 'aurorix-local'
@@ -17,6 +17,8 @@ const marker = '/* codex-aurorix-agentbook Android lifecycle */'
 const hostHashes = new Set([
   '06d9c92fc32f7636b2c2222f03ce9c67ec603b1e045e5b8e2973d5a532a1fa87',
 ])
+const composerBootHash = '69154119a6b327a69ec5f72486192056ca0251544b60d733c5cf57aa5798c0a7'
+const composerSourceHash = 'a5632c30aec9bd5d41e36185c77744589df9c5cf2edc0c2702b943956c5671c7'
 
 const pluginDir = dir => join(dir, 'plugins', project)
 const defaultTools = () => process.platform === 'android' ? {
@@ -114,38 +116,106 @@ let shuttingDown = false;`)
       Promise.resolve(aurorixPanel).then(panel => panel?.close()),
     ]).then(() => process.exit(0));`)
   patched = singleReplace(patched, '  bootExtensionHost();\n});', '  bootExtensionHost();\n  startAurorixPanel();\n});')
+  const composerFile = fileURLToPath(new URL('android-composer.js', moduleUrl))
+  patched = singleReplace(patched, 'const NORM_EXT_DIR = path.resolve(EXTENSION_DIR);', `
+const aurorixComposerFile = ${JSON.stringify(composerFile)};
+const aurorixComposerAssets = (() => {
+  let boot;
+  // The first readable candidate is the one served by the original CE host.
+  for (const base of [WEB_DIR, path.resolve(EXTENSION_DIR, "..", "..", "web")]) {
+    const file = path.join(base, "__ce_android_boot.js");
+    try {
+      if (fs.statSync(file).isFile()) {
+        boot = fs.readFileSync(file);
+        break;
+      }
+    } catch {}
+  }
+  if (!boot || crypto.createHash("sha256").update(boot).digest("hex") !== ${JSON.stringify(composerBootHash)}) {
+    return null;
+  }
+  try {
+    if (!fs.statSync(aurorixComposerFile).isFile()) return null;
+    const composer = fs.readFileSync(aurorixComposerFile);
+    if (crypto.createHash("sha256").update(composer).digest("hex") !== ${JSON.stringify(composerSourceHash)}) return null;
+    return { boot, composer };
+  } catch {
+    return null;
+  }
+})();
+const NORM_EXT_DIR = path.resolve(EXTENSION_DIR);`)
+  patched = singleReplace(patched, '  return html;\n}', '  if (!isSubPanelView && aurorixComposerAssets) {\n' +
+    '    html = html.replace("</head>", \'<script src="/__ce_aurorix_composer.js" defer></script></head>\');\n' +
+    '  }\n  return html;\n}')
+  const accountInfoAnchor = '    if (pathname === "/api/info" && req.method === "GET") {'
+  patched = singleReplace(patched, accountInfoAnchor, `    if (aurorixComposerAssets && req.method === "GET" &&
+        (pathname === "/__ce_aurorix_composer.js" || pathname === "/__ce_android_boot.js")) {
+      const asset = pathname === "/__ce_aurorix_composer.js" ? aurorixComposerAssets.composer : aurorixComposerAssets.boot;
+      res.writeHead(200, {
+        "Content-Type": "text/javascript; charset=utf-8",
+        "Content-Length": asset.length,
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+      });
+      return res.end(asset);
+    }
+    if (aurorixComposerAssets && pathname === "/api/aurorix/open" && req.method === "POST") {
+      if (req.headers.origin !== "http://" + req.headers.host ||
+          (req.headers["sec-fetch-site"] && req.headers["sec-fetch-site"] !== "same-origin")) {
+        return sendJson(res, 403, { ok: false });
+      }
+      const panel = await aurorixPanel;
+      if (!panel || shuttingDown) return sendJson(res, 503, { ok: false });
+      return sendJson(res, 200, { ok: true, url: panel.issueOpenUrl() });
+    }
+${accountInfoAnchor}`)
   return patched
 }
 
 async function hostPlan(paths) {
   const file = join(homedir(), 'runtime', 'host', 'codex-serve.cjs')
   const address = pathToFileURL(join(pluginDir(join(paths.dataDir, 'program')), 'lib/lifecycle.mjs')).href
-  const original = await readFile(file, 'utf8')
+  const current = await readFile(file, 'utf8')
   const backup = join(paths.dataDir, 'android-host-original.cjs')
   const previous = await jsonFile(join(paths.dataDir, installFile))
-  if (original.includes(marker)) {
-    if (!previous?.androidHost || previous.androidHost.file !== file ||
-        sha256(original) !== previous.androidHost.patchedHash) {
+  const patchedAlready = current.includes(marker)
+  const saved = previous?.androidHost
+  let original = current
+  if (patchedAlready) {
+    if (!saved || saved.file !== file || saved.backup !== backup ||
+        sha256(current) !== saved.patchedHash) {
       throw new Error('Android 宿主存在未经此安装器记录的改动')
     }
-    return previous.androidHost
+    original = await readFile(backup, 'utf8')
+    if (sha256(original) !== saved.originalHash) throw new Error('Android 宿主原件校验失败')
   }
   const patched = patchAndroidHost(original, address)
   const mode = (await stat(file)).mode & 0o777
-  await atomicWrite(backup, original, 0o600)
-  await atomicWrite(file, patched, mode)
-  return { file, backup, mode, originalHash: sha256(original), patchedHash: sha256(patched) }
+  if (!patchedAlready) await atomicWrite(backup, original, 0o600)
+  if (current !== patched) await atomicWrite(file, patched, mode)
+  return {
+    info: { file, backup, mode, originalHash: sha256(original), patchedHash: sha256(patched) },
+    undo: async () => {
+      if (current === patched) return
+      if (sha256(await readFile(file)) !== sha256(patched)) throw new Error('Android 宿主已被改动')
+      await atomicWrite(file, current, mode)
+    },
+  }
 }
 
 async function restoreHost(info) {
   if (!info) return
-  const current = await readFile(info.file, 'utf8')
+  const current = await readFile(info.file)
   const checksum = sha256(current)
   if (checksum === info.originalHash || !current.includes(marker)) return
   if (checksum !== info.patchedHash) throw new Error('Android 宿主已被改动，请先核对宿主文件以完成卸载')
   const original = await readFile(info.backup)
   if (sha256(original) !== info.originalHash) throw new Error('Android 宿主原件校验失败')
   await atomicWrite(info.file, original, info.mode)
+  return async () => {
+    if (sha256(await readFile(info.file)) !== info.originalHash) throw new Error('Android 宿主已被改动')
+    await atomicWrite(info.file, current, info.mode)
+  }
 }
 
 async function stageProgram(paths, target) {
@@ -156,7 +226,7 @@ async function stageProgram(paths, target) {
   // replacement still reads from an independent path before any rename.
   await mkdir(join(target, '.agents/plugins'), { recursive: true, mode: 0o700 })
   await mkdir(dest, { recursive: true, mode: 0o700 })
-  for (const name of ['package.json', 'LICENSE', 'icon.svg', 'lib', 'hooks', 'skills', 'locale', 'vendor', 'scripts']) {
+  for (const name of ['package.json', 'LICENSE', 'icon.svg', 'lib', 'hooks', 'skills', 'locale', 'vendor', 'scripts', 'web']) {
     const source = join(src, name)
     try { await access(source) } catch (error) { if (error.code === 'ENOENT' && name === 'skills') continue; throw error }
     await cp(source, join(dest, name), { recursive: true, dereference: false })
@@ -369,7 +439,7 @@ export async function install(paths = runtimePaths(), { fallback = false, noHost
     if (!previous && fallbackRegistration(paths)) {
       throw new Error('Codex 已有名为 aurorix 的 MCP，请先检查现有配置')
     }
-    let registration, androidHost, changed
+    let registration, androidHost, undoHost, changed
     try {
       await stageProgram(paths, next)
       await backendFor(paths).ensure()
@@ -382,9 +452,11 @@ export async function install(paths = runtimePaths(), { fallback = false, noHost
       registration = await configure(paths, root, fallback)
       if (process.platform === 'android' && !noHostPatch &&
           !process.env.AURORIX_DATA_DIR && paths.codexHome === runtimePaths().codexHome) {
-        androidHost = await hostPlan(paths)
+        const integration = await hostPlan(paths)
+        androidHost = integration.info
+        undoHost = integration.undo
       } else if (previous?.androidHost) {
-        await restoreHost(previous.androidHost)
+        undoHost = await restoreHost(previous.androidHost)
       }
       const state = { registration, ...(androidHost ? { androidHost } : {}) }
       await atomicWrite(file, jsonText(state), 0o600)
@@ -401,13 +473,13 @@ export async function install(paths = runtimePaths(), { fallback = false, noHost
       return { ok: true, ...state, dataDir: paths.dataDir, program: root, restart: Boolean(androidHost) }
     } catch (error) {
       if (registration) await removeRegistration(paths, registration)
-      if (androidHost && !previous?.androidHost) await restoreHost(androidHost).catch(() => {})
-      if (!androidHost && previous?.androidHost) await hostPlan(paths).catch(() => {})
+      const hostUndoError = undoHost ? await undoHost().then(() => null, error => error) : null
       if (changed) await rm(root, { recursive: true, force: true })
       if (await exists(retired)) {
         await rename(retired, root)
         if (previous) await configure(paths, root, previous.registration === 'fallback')
       }
+      if (hostUndoError) throw new AggregateError([error, hostUndoError], '安装失败且 Android 宿主无法自动还原')
       throw error
     } finally {
       await rm(next, { recursive: true, force: true })
@@ -460,25 +532,54 @@ export async function rollback(paths = runtimePaths()) {
   })
 }
 
-export async function setSnapshot(paths, enabled) {
-  await prepare(paths)
-  const settings = await jsonFile(paths.configFile) ?? {}
-  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) throw new Error('设置文件无效')
-  settings.injectSnapshot = enabled
-  await atomicWrite(paths.configFile, jsonText(settings), 0o600)
-  return { injectSnapshot: enabled }
+async function setSnapshotFlag(paths, key, enabled) {
+  return locked(paths, async () => {
+    const settings = await jsonFile(paths.configFile) ?? {}
+    if (typeof settings !== 'object' || Array.isArray(settings)) throw new Error('设置文件无效')
+    settings[key] = enabled
+    await atomicWrite(paths.configFile, jsonText(settings), 0o600)
+    return { [key]: enabled }
+  })
+}
+
+export function setSnapshot(paths, enabled) {
+  return setSnapshotFlag(paths, 'injectSnapshot', enabled)
+}
+
+export function setSnapshotIndex(paths, enabled) {
+  return setSnapshotFlag(paths, 'includeIndex', enabled)
+}
+
+export async function getSnapshotBudget(paths) {
+  const settings = await readSettings(paths)
+  return snapshotBudget(settings.customSnapshotBudget ? settings.maxContextBytes : null)
+}
+
+export async function setSnapshotBudget(paths, maxContextBytes) {
+  if (maxContextBytes !== null) checkSnapshotBudget(maxContextBytes)
+  return locked(paths, async () => {
+    const settings = await jsonFile(paths.configFile) ?? {}
+    if (typeof settings !== 'object' || Array.isArray(settings)) throw new Error('设置文件无效')
+    if (maxContextBytes === null) delete settings.maxContextBytes
+    else settings.maxContextBytes = maxContextBytes
+    await atomicWrite(paths.configFile, jsonText(settings), 0o600)
+    return snapshotBudget(maxContextBytes)
+  })
 }
 
 export async function inspectInstall(paths = runtimePaths(), { checkBackend = false } = {}) {
   const installed = await jsonFile(join(paths.dataDir, installFile))
   const codex = invokeCodex(paths, ['--version'], { optional: true })
+  const settings = await readSettings(paths)
   const result = {
     platform: process.platform,
     arch: process.arch,
     node: process.version,
     codex: codex.status === 0 ? codex.stdout.trim() : null,
     registration: installed?.registration ?? null,
-    snapshotEnabled: (await readSettings(paths)).injectSnapshot,
+    snapshotEnabled: settings.injectSnapshot,
+    snapshotIndex: settings.includeIndex,
+    maxContextBytes: settings.maxContextBytes,
     bookRoot: paths.bookRoot,
   }
   if (installed?.androidHost) {

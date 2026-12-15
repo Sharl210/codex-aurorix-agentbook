@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { backendFor, runtimePaths } from '../lib/runtime.mjs'
 import { panelControl, startApplicationPanel } from '../lib/lifecycle.mjs'
-import { cliTools, inspectInstall, install, rollback, setSnapshot, uninstall } from '../lib/lifecycle-install.mjs'
+import { cliTools, inspectInstall, install, rollback, setSnapshot, setSnapshotIndex, uninstall } from '../lib/lifecycle-install.mjs'
 import { exportBook, importBook } from '../lib/transfer.mjs'
 import { operations } from '../lib/mcp.mjs'
 
@@ -16,7 +16,7 @@ const usage = `Aurorix 记忆库
   update [--mcp-fallback] [--no-host-patch]
   rollback | uninstall | doctor [--check-backend]
   run [-- <Codex 参数>] | attach <本地 Codex 客户端 PID> | open
-  status | snapshot on|off
+  status | snapshot on|off | snapshot index on|off
   remember <正文> | recall <关键词>
   export <目标目录> | import <导出目录>`
 
@@ -210,7 +210,12 @@ async function main(argv) {
   }
   if (command === 'uninstall') return show(await uninstall(paths))
   if (command === 'rollback') return show(await rollback(paths))
-  if (command === 'snapshot' && ['on', 'off'].includes(args[0])) return show(await setSnapshot(paths, args[0] === 'on'))
+  if (command === 'snapshot') {
+    if (args.length === 1 && ['on', 'off'].includes(args[0])) return show(await setSnapshot(paths, args[0] === 'on'))
+    if (args.length === 2 && args[0] === 'index' && ['on', 'off'].includes(args[1])) {
+      return show(await setSnapshotIndex(paths, args[1] === 'on'))
+    }
+  }
   if (command === 'status') return show(await panelControl(paths))
   if (command === 'remember' || command === 'recall') {
     const text = args.join(' ')

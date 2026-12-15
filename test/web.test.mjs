@@ -6,13 +6,15 @@ import { Script } from 'node:vm'
 import test from 'node:test'
 import { startWebPanel } from '../plugins/codex-aurorix-agentbook/lib/web-server.mjs'
 import { backendFor, runtimePaths } from '../plugins/codex-aurorix-agentbook/lib/runtime.mjs'
+import { startApplicationPanel } from '../plugins/codex-aurorix-agentbook/lib/lifecycle.mjs'
+import { hookResult } from '../plugins/codex-aurorix-agentbook/lib/hook.mjs'
 import { addAttachment, checkAttachments } from '../plugins/codex-aurorix-agentbook/lib/attachments.mjs'
 
-async function panel(t) {
+async function panel(t, { application = false } = {}) {
   const root = await mkdtemp(join(process.platform === 'android' ? homedir() : tmpdir(), '.aurorix-web-test-'))
   const paths = runtimePaths({ CODEX_HOME: root })
   const backend = backendFor(paths)
-  const web = await startWebPanel({ backend, port:0, async injectInfo() {
+  const web = application ? await startApplicationPanel({ paths, port:0 }) : await startWebPanel({ backend, port:0, async injectInfo() {
     return { enabled:true, text:'合成快照', bytes:12 }
   } })
   t.after(async () => {
@@ -39,8 +41,48 @@ async function panel(t) {
     assert.equal(response.status, 200, JSON.stringify(data))
     return data
   }
-  return { root, backend, web, request, exchange, auth, api, ok }
+  return { root, paths, backend, web, request, exchange, auth, api, ok }
 }
+
+test('authenticated budget settings persist and produce the exact UTF-8 full-frame preview', {timeout:60_000}, async t => {
+  const { paths, backend, request, auth, api, ok } = await panel(t, { application:true })
+  await ok('state?summary=1')
+  await writeFile(paths.configFile, JSON.stringify({ includeIndex:true }))
+  const saved = await backend.write({ plane:'profile', title:'合成预算记录', body:'雪🌨️\n'.repeat(400) })
+  assert.equal(saved.ok, true, saved.reason)
+  const defaults = { ok:true, supported:true, maxContextBytes:24000, defaultBytes:24000, minBytes:1024, maxBytes:96000, customized:false }
+  assert.deepEqual(await ok('snapshot-budget'), defaults)
+  const candidate = { maxContextBytes:1024 }
+  assert.equal((await request('snapshot-budget')).status, 401)
+  assert.equal((await request('snapshot-budget', {
+    method:'POST', body:JSON.stringify(candidate), headers:{ ...auth(candidate), authorization:undefined },
+  })).status, 401)
+  assert.equal((await request('snapshot-budget', {
+    method:'POST', body:JSON.stringify(candidate), headers:auth(candidate, { origin:'http://example.invalid' }),
+  })).status, 403)
+  for (const value of [-1, 1023, 96001, 1024.5, '1024', true, [], {}]) {
+    assert.equal((await api('snapshot-budget', { maxContextBytes:value })).status, 400, JSON.stringify(value))
+  }
+  assert.equal((await api('snapshot-budget', { maxContextBytes:1024, unrelated:true })).status, 400)
+  assert.equal((await api('snapshot-budget', {})).status, 400)
+  assert.deepEqual(await ok('snapshot-budget'), defaults)
+  assert.deepEqual(await ok('snapshot-budget', candidate), { ...defaults, ...candidate, customized:true })
+  const small = await ok('injection?preview=1&refresh=1')
+  assert.equal(small.omitted, 1)
+  assert.equal(small.bytes, Buffer.byteLength(small.text))
+  assert.ok(small.bytes <= candidate.maxContextBytes)
+  assert.match(small.text, /未载请检索/)
+  assert.doesNotMatch(small.text, /合成预算记录/)
+  const event = { session_id:'budget-web-fixture', hook_event_name:'SessionStart', source:'startup' }
+  assert.equal((await hookResult(event, paths)).hookSpecificOutput.additionalContext, small.text)
+  assert.deepEqual(await ok('snapshot-budget', { maxContextBytes:96000 }), { ...defaults, maxContextBytes:96000, customized:true })
+  assert.deepEqual(await ok('snapshot-budget', { maxContextBytes:null }), defaults)
+  const restored = await ok('injection?preview=1')
+  assert.equal(restored.omitted, 0)
+  assert.match(restored.text, /合成预算记录/)
+  assert.ok(restored.bytes > small.bytes && restored.bytes <= defaults.maxContextBytes)
+  assert.deepEqual(JSON.parse(await readFile(paths.configFile, 'utf8')), { includeIndex:true })
+})
 
 test('loopback panel requires an expiring one-use ticket and closes the listener', {timeout: 30_000}, async t => {
   const { backend, web, request, exchange, auth } = await panel(t)

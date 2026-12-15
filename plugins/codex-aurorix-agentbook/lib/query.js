@@ -1,6 +1,6 @@
 // Model-facing query adapter. Only the backend and panel can issue arbitrary
 // argv. New CLI commands and flags do not silently become model write paths.
-const single = new Set(['state', 'stats', 'doctor', 'reconcile', 'commands', 'version', 'paths', 'describe', 'theme-members', 'themes'])
+const single = new Set(['state', 'stats', 'doctor', 'reconcile', 'commands', 'version', 'paths', 'describe', 'theme-members', 'theme-search', 'themes'])
 const memory = new Set(['list', 'read', 'search', 'panel-search', 'trash', 'context', 'paths', 'history', 'themes', 'theme-members', 'grep'])
 const flags = new Set(['json', 'full', 'metadata-only', 'stdin', 'regex', 'help', 'all', 'exact', 'case-sensitive'])
 const options = new Set(['plane', 'id', 'query', 'field', 'status', 'limit', 'offset', 'per-page', 'page', 'algorithm', 'input', 'rank', 'neighbors', 'similarity', 'cluster', 'kind', 'tag', 'entity', 'sort', 'since', 'until'])

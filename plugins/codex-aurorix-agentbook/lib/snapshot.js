@@ -134,28 +134,33 @@ export function resolveStatePath(explicit) {
 export function librarySignature(root) {
   if (typeof root !== 'string' || root === '') return ''
   const hash = createHash('sha256')
+  const statKey = (file) => {
+    try {
+      const stat = statSync(file, { bigint: true })
+      return `${stat.mode}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`
+    } catch (error) {
+      return error.code || 'unavailable'
+    }
+  }
+  hash.update(`layout\0${statKey(join(root, 'abook.memory.layout.v1'))}\n`)
   let count = 0
   for (const plane of [...RESIDENT_PLANES, ...DECAY_PLANES]) {
     const dir = join(root, 'planes', plane, 'records')
     let files
     try {
       files = readdirSync(dir)
-    } catch {
+      hash.update(`${plane}\0readable\n`)
+    } catch (error) {
+      hash.update(`${plane}\0${error.code || 'unavailable'}\n`)
       continue
     }
     files.sort()
     for (const file of files) {
-      let stat
-      try {
-        stat = statSync(join(dir, file), { bigint: true })
-      } catch {
-        continue
-      }
-      hash.update(`${plane}\0${file}\0${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}\n`)
+      hash.update(`${plane}\0${file}\0${statKey(join(dir, file))}\n`)
       count++
     }
   }
-  return count === 0 ? '0:0' : `${count}:${hash.digest('hex').slice(0, 24)}`
+  return `${count}:${hash.digest('hex').slice(0, 24)}`
 }
 
 /** 一簇至少几条才值得折叠：单条折过去只剩一个标签，信息量为零。 */
@@ -292,7 +297,8 @@ export async function buildSnapshot(listPlane, options = {}) {
     // 而输入顺序一变快照就变、又会让上下文多一份副本。ID 是稳定的。
     .sort((a, b) => b.score - a.score || String(a.record.id).localeCompare(String(b.record.id)))
 
-  const themeState = cluster && typeof themes === 'function' ? await themes() : undefined
+  const canFold = indexedRows.filter((row) => THEME_PLANES.has(row.plane)).length >= FOLD_MIN_SIZE
+  const themeState = canFold && cluster && typeof themes === 'function' ? await themes() : undefined
   const available = themeState?.ok === true && themeState.supportsCluster === true && Array.isArray(themeState.clusters)
   const selected = available
     ? foldThemes(indexedRows, themeState.clusters.filter(({ id }) => /^theme-[a-f0-9]{12}$/.test(id)))
@@ -318,44 +324,47 @@ export async function buildSnapshot(listPlane, options = {}) {
   const instructions = `用 aurorix_abook ["theme-open","${stamp}","编号"] 展开。`
   const plainIndex = titleLines(new Map()).join('\n')
   const foldedIndex = labels ? [`**句云（长期事实与事件）**：${labels}`, instructions, ...titleLines(selected.ownerOf)].join('\n') : ''
-  const useFolded = foldedIndex !== '' && Buffer.byteLength(foldedIndex) < Buffer.byteLength(plainIndex)
-  const foldedTotal = useFolded ? selected.ownerOf.size : 0
+  let useFolded = foldedIndex !== '' && Buffer.byteLength(foldedIndex) < Buffer.byteLength(plainIndex)
   const failure = themeState !== undefined && !available
-    ? `主题簇不可用：${String(themeState.reason || '当前 abook 不支持按簇 ID 展开').replace(/\s+/g, ' ')}；${indexCount > 0 ? '标题按索引设置列出' : '标题已全部逐条列出'}。`
+    ? '主题暂不可用；可从逐条标题检索。'
     : ''
+  function makeProjection(folded) {
+    const projectionTitles = []
+    const projectionStatus = [...status]
+    for (const [plane, rows] of perPlane) {
+      const all = rows.filter((r) => !folded || !selected.ownerOf.has(String(r.id))).map((r) => r.title || '(无标题)')
+      const shown = indexCount > 0 ? all.slice(0, indexCount) : all
+      projectionTitles.push([plane, shown])
+      if (shown.length < all.length) projectionStatus.push([`${plane}-limit`, `另有 ${all.length - shown.length} 条，可检索`])
+    }
+    if (failure) projectionStatus.push(['theme', failure])
+    return projectMemory({
+      resident: residentRows,
+      titles: projectionTitles,
+      themes: folded ? selected.folds : [],
+      status: projectionStatus,
+      maxContextBytes: options.maxContextBytes,
+    })
+  }
+  let projection = makeProjection(useFolded)
+  // Hiding member titles is useful only while the matching topic references fit.
+  if (useFolded && [...projection.rows.values()].filter(row => row[0] === 'theme').length !== ids.length) {
+    useFolded = false
+    projection = makeProjection(false)
+  }
   const indexBlock = useFolded ? foldedIndex : [failure, plainIndex].filter(Boolean).join('\n')
-
-  const parts = [
+  const text = [
     '### 常驻层（soul / profile / explicit）',
     resident,
     ...status.map(([name, value]) => `${name} ${value}`),
     indexBlock ? '### 可召回索引（仅标题；正文用 aurorix_abook ["memory","read","--id","<记录ID>","--json"] 取）' : '',
     indexBlock,
-  ].filter((part) => part && part.length > 0)
-
-  const covered = useFolded ? selected.ownerOf : new Map()
-  const projectionTitles = []
-  const projectionStatus = [...status]
-  for (const [plane, rows] of perPlane) {
-    const all = rows.filter((r) => !covered.has(String(r.id))).map((r) => r.title || '(无标题)')
-    const shown = indexCount > 0 ? all.slice(0, indexCount) : all
-    projectionTitles.push([plane, shown])
-    if (shown.length < all.length) projectionStatus.push([`${plane}-limit`, `另有 ${all.length - shown.length} 条，可检索`])
-  }
-  if (failure) projectionStatus.push(['theme', failure])
-
-  const projection = projectMemory({
-    resident: residentRows,
-    titles: projectionTitles,
-    themes: useFolded ? selected.folds : [],
-    status: projectionStatus,
-    maxContextBytes: options.maxContextBytes,
-  })
-  const text = parts.join('\n\n')
+  ].filter(Boolean).join('\n\n')
   return {
     projection,
     themeRefs: useFolded ? { stamp, ids } : null,
+    themeUnavailable: Boolean(failure),
     text: Buffer.byteLength(text) <= projection.maxContextBytes ? text : memoryFrame([], projection),
-    stats: { ...stats, folded: foldedTotal },
+    stats: { ...stats, folded: useFolded ? selected.ownerOf.size : 0 },
   }
 }

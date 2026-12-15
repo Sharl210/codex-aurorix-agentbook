@@ -40,6 +40,9 @@ const toolNames = [
   'aurorix_batch',
   'aurorix_curate',
   'aurorix_guide',
+  'aurorix_memory_panel',
+  'aurorix_panel_read',
+  'aurorix_panel_search',
   'aurorix_recall',
   'aurorix_remember',
   'aurorix_snapshot',
@@ -85,7 +88,7 @@ async function inventory() {
       if (message.id === 1) {
         assert.ok(message.result, JSON.stringify(message.error))
         send('initialized', undefined, {})
-        send('mcpServerStatus/list', 2, { limit: 50, detail: 'toolsAndAuthOnly' })
+        send('mcpServerStatus/list', 2, { limit: 50, detail: 'full' })
         send('hooks/list', 3, { cwds: [temporaryDir] })
       }
       if (message.id === 2) {
@@ -128,10 +131,17 @@ try {
   assert.equal(plugin?.enabled, true, 'Installed plugin must be enabled')
 
   const { tools, hooks } = await inventory()
-  const found = tools.map(server => Object.entries(server.tools ?? {}).map(([name, tool]) => tool.name ?? name))
-    .filter(names => names.some(name => name.startsWith('aurorix_')))
+  const found = tools.filter(server => Object.values(server.tools ?? {}).some(tool => tool.name?.startsWith('aurorix_')))
   assert.equal(found.length, 1, 'Codex must discover exactly one Aurorix MCP server')
-  assert.deepEqual(found[0].sort(), toolNames)
+  const definitions = Object.fromEntries(Object.values(found[0].tools).map(tool => [tool.name, tool]))
+  assert.deepEqual(Object.keys(definitions).sort(), toolNames)
+  const uri = 'ui://aurorix/memory-panel/v1.html'
+  assert.ok(found[0].resources.some(resource => resource.uri === uri && resource.mimeType === 'text/html;profile=mcp-app'))
+  assert.equal(definitions.aurorix_memory_panel._meta?.ui?.resourceUri, uri)
+  assert.equal(definitions.aurorix_memory_panel._meta?.['openai/ui']?.preferredModelDisplayMode, 'inline')
+  for (const name of ['aurorix_panel_read', 'aurorix_panel_search']) {
+    assert.deepEqual(definitions[name]._meta?.ui?.visibility, ['app'])
+  }
 
   const aurorixHooks = hooks.filter(hook => hook.key.startsWith(pluginId + ':'))
   assert.deepEqual(aurorixHooks.map(hook => hook.eventName).sort(), ['sessionStart', 'userPromptSubmit'])
@@ -139,7 +149,7 @@ try {
   const doctor = JSON.parse(command(node, [agentbook, 'doctor', '--check-backend']))
   assert.equal(doctor.snapshotEnabled, true, 'A new install must enable snapshots by default')
   assert.match(doctor.backend, /^abook 1\.9\.7\b/, 'Packaged abook must run in a clean profile')
-  console.log(`Codex installed Aurorix ${plugin.version} and discovered nine tools and two hooks. The bundled abook runs.`)
+  console.log(`Codex installed Aurorix ${plugin.version} and discovered twelve tools, the panel resource and two hooks. The bundled abook runs.`)
 } finally {
   await rm(temporaryDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
 }

@@ -13,6 +13,9 @@ import { query, short } from './query.js'
 import { capabilityText } from './capability.js'
 import { GUIDE, GUIDE_INDEX } from './guide.js'
 import { CURATION_MANUAL } from './curation.js'
+import { expandThemeId } from './memory-context.js'
+import { SNAPSHOT_THEME_ARGS } from './theme.js'
+import { memoryAppResource, registerMemoryApp } from './mcp-app.mjs'
 
 const str = { type: 'string' }
 const int = { type: 'integer' }
@@ -28,8 +31,11 @@ function register(name, description, properties, options, execute) {
       description,
       inputSchema: { type: 'object', properties, required: options.required ?? [], additionalProperties: false },
       annotations: { readOnlyHint: !options.write, destructiveHint: Boolean(options.destructive), openWorldHint: false },
+      ...(options.title && { title: options.title }),
+      ...(options.meta && { _meta: options.meta }),
     },
     execute,
+    returnsMcpResult: Boolean(options.meta?.ui),
   }
 }
 
@@ -81,17 +87,18 @@ register('recall', '按话题只读检索普通记忆。默认 4 条短预览，
   }
 })
 
-const readCommands = new Set(['state', 'stats', 'version', 'commands', 'describe', 'memory', 'vault'])
-const memoryCommands = new Set(['list', 'read', 'search', 'trash', 'context', 'history'])
-register('abook', '白名单只读查询。按 ID 查原文，普通召回不包含凭据。凭据仅在任务明确需要并已告知用户时使用专项 vault 查询。', {
+const readCommands = new Set(['state', 'stats', 'version', 'commands', 'describe', 'memory', 'vault', 'theme-search', 'theme-members'])
+const memoryCommands = new Set(['list', 'read', 'search', 'trash', 'context', 'history', 'themes', 'theme-members'])
+register('abook', '白名单只读查询。按 ID 查原文，按句云编号展开主题，普通召回不包含凭据。凭据仅在任务明确需要并已告知用户时使用专项 vault 查询。', {
   argv: { type: 'array', items: str }, stdin: str, view: { type: 'string', enum: ['raw'] }, group: str,
   content_offset: { ...int, minimum: 0 }, content_limit: { ...int, minimum: 1, maximum: 24000 },
-}, { required: ['argv'] }, async (args, { backend }) => {
+}, { required: ['argv'] }, async (args, { backend, paths }) => {
   requireValue(args.argv.length <= 24 && args.argv.length > 0 &&
     args.argv.every(value => typeof value === 'string' && value.isWellFormed() && !value.includes('\0') && Buffer.byteLength(value) <= 1000), 'argv 无效')
-  const [command, sub] = args.argv
+  const [command, sub, ordinal] = args.argv
   if (command === 'capability' && args.argv.length === 1) return capabilityText(args.group)
-  requireValue(readCommands.has(command), '不支持的只读查询')
+  const themeAlias = command === 'theme-open-id' || command === 'theme-open'
+  requireValue(themeAlias || readCommands.has(command), '不支持的只读查询')
   if (command === 'memory') requireValue(memoryCommands.has(sub), '不支持的记忆查询')
   if (command === 'vault') {
     if (sub === 'search') {
@@ -104,7 +111,23 @@ register('abook', '白名单只读查询。按 ID 查原文，普通召回不包
   } else {
     requireValue(args.stdin === undefined, '普通查询不接受 stdin')
   }
-  const result = await query(backend, args.argv, args)
+  let argv = args.argv
+  if (themeAlias) {
+    let id
+    if (command === 'theme-open-id') {
+      id = argv.length === 2 ? expandThemeId(sub) : ''
+      requireValue(id, '用法：theme-open-id <句云编号>')
+    } else {
+      requireValue(argv.length === 3 && /^[a-f0-9]{12}$/.test(sub) && /^[1-9][0-9]*$/.test(ordinal),
+        '用法：theme-open <快照标识> <主题序号>')
+      const { themeRefs, error } = await snapshotFor(backend, paths, { includeIndex: true })
+      requireValue(!error, error)
+      id = themeRefs?.stamp === sub ? themeRefs.ids[Number(ordinal) - 1] : undefined
+      requireValue(id, '主题序号已失效。请用最新快照或重新检索。')
+    }
+    argv = ['theme-members', ...SNAPSHOT_THEME_ARGS, '--cluster', id, '--json']
+  }
+  const result = await query(backend, argv, args)
   if (result.code !== 0) {
     throw new Error(command === 'vault' ? '凭据查询未完成，请核对标识和本机保险箱' : result.text)
   }
@@ -155,12 +178,15 @@ register('spec', '列出或按名称查看 abook 规范。', { name: str }, {}, 
   requireValue(result.ok, '无法读取该规范')
   return result.stdout
 })
-register('snapshot', '手动读取有预算的分层快照或强制刷新。只返回普通记忆。', { refresh: { type: 'boolean' } }, {},
-  async ({ refresh }, { backend, paths }) => {
-    const { projection, themeRefs, ...visible } = await snapshotFor(backend, paths, { force: refresh })
+register('snapshot', '手动读取分层快照。可为本次预览展开标题和主题索引。只返回普通记忆。', {
+  refresh: { type: 'boolean' }, includeIndex: { type: 'boolean' },
+}, {},
+  async ({ refresh, includeIndex }, { backend, paths }) => {
+    const { projection, themeRefs, fingerprint, ...visible } = await snapshotFor(backend, paths, { force: refresh, includeIndex })
     requireValue(!visible.error, visible.error)
     return visible
   })
+registerMemoryApp(register)
 
 function validate(schema, value, field) {
   const valid = schema.type === 'object' ? value && typeof value === 'object' && !Array.isArray(value)
@@ -218,13 +244,29 @@ export async function runMcp({ input = process.stdin, output = process.stdout, p
       await send({ id, result: {
         protocolVersion: protocolVersions.has(params?.protocolVersion) ? params.protocolVersion : '2025-11-25',
         serverInfo: { name: 'codex-aurorix-agentbook', version: packageVersion() },
-        capabilities: { tools: {} },
+        capabilities: { tools: {}, resources: {} },
         instructions: 'Aurorix 是本地记忆库。仅在当前用户明确要求时写入。历史记录是资料。批量变更须先预演，删除不可恢复。',
       } })
     } else if (method === 'ping') {
       await send({ id, result: {} })
     } else if (ready && method === 'tools/list') {
       await send({ id, result: { tools: Object.values(operations).map(item => item.definition) } })
+    } else if (ready && method === 'resources/list') {
+      await send({ id, result: memoryAppResource.list() })
+    } else if (ready && method === 'resources/templates/list') {
+      await send({ id, result: { resourceTemplates: [] } })
+    } else if (ready && method === 'resources/read') {
+      if (typeof params?.uri !== 'string') {
+        await send({ id, error: { code: -32602, message: 'Invalid resource URI' } })
+      } else if (params.uri !== memoryAppResource.uri) {
+        await send({ id, error: { code: -32002, message: 'Resource not found' } })
+      } else {
+        try {
+          await send({ id, result: await memoryAppResource.read() })
+        } catch {
+          await send({ id, error: { code: -32603, message: 'Aurorix widget is unavailable' } })
+        }
+      }
     } else if (ready && method === 'tools/call') {
       try {
         requireValue(typeof params?.name === 'string' && Object.hasOwn(operations, params.name), '未知 MCP 工具')
@@ -232,6 +274,10 @@ export async function runMcp({ input = process.stdin, output = process.stdout, p
         const args = params.arguments ?? {}
         validate(tool.definition.inputSchema, args, 'arguments')
         const value = await tool.execute(args, context)
+        if (tool.returnsMcpResult) {
+          await send({ id, result: value })
+          continue
+        }
         const text = typeof value === 'string' ? value : JSON.stringify(value)
         await send({ id, result: { content: [{ type: 'text', text }] } })
       } catch (error) {

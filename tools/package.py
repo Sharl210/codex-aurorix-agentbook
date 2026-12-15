@@ -186,7 +186,7 @@ def metadata_for(target):
 def assemble(target, output, offline=False):
     asset = load_asset(target, offline).name
     metadata = metadata_for(target)
-    for required in ("scripts/agentbook.mjs", "lib/mcp.mjs", "lib/web-server.mjs", "lib/lifecycle.mjs"):
+    for required in ("scripts/agentbook.mjs", "lib/mcp.mjs", "lib/web-server.mjs", "lib/lifecycle.mjs", "web/mcp-memory.html"):
         clean_file(PLUGIN / required)
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as bundle:

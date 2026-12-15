@@ -9,17 +9,21 @@ import { runBatch } from './batch.js'
 import { addAttachment, listAttachments, openAttachment, removeAttachment, validAttachmentName, MAX_ATTACHMENT_BYTES } from './attachments.mjs'
 import { PLANES } from './abook.js'
 import { displayReadWhen } from './message-memory.js'
-import { injectModel } from './view.js'
 import { words } from './words.js'
 
 
 // 静态页面不含记忆内容。浏览器凭一次性打开码获取访问会话。
 function copy(locale) {
   const zh = !String(locale).toLowerCase().startsWith('en')
-  const { injectTitle, injectDetail, vaultSingleLine, vaultBodyEnd } = words(locale)
+  const { injectDetail, vaultSingleLine, vaultBodyEnd } = words(locale)
+  const injectTitle = zh ? '快照预览' : 'Snapshot preview'
   return { zh, injectTitle, injectDetail, vaultSingleLine, vaultBodyEnd, order: PLANES, ...(zh ? {
     batch:'批量维护', batchNames:{update:'修改',move:'转层',delete:'永久删除'}, batchTarget:'作用范围', batchPlane:'当前平面的一页', batchIds:'按完整 ID（每行一条）', batchConfirm:'执行这页预演', batchTitle:'新标题（留空保留）', batchReadWhen:'新读时机（留空保留）', batchBody:'新正文（留空保留）', batchPreview:'预演', batchNext:'预演下一页', batchChanged:'处理记录后，请以回执为准。',
     attachments:'附件', attachmentEmpty:'这条记录暂无附件。', upload:'上传', download:'下载', removeAttachment:'永久移除',
+    budget:'快照预算（UTF-8 字节）', budgetReset:'恢复默认', budgetCurrent:'当前', budgetDefault:'默认', budgetRange:'可设范围',
+    budgetSaved:'已保存预算。', budgetRestored:'已恢复默认预算。', budgetError:'请输入范围内的整数。', previewRetry:'重新加载预览',
+    budgetLoadError:'暂时无法读取快照预算。', budgetOmitted:'预算不足，未载入 {count} 项。需要时可检索。',
+    budgetWriteError:'无法保存预算，请重新加载后核对。',
     title:'记忆库', memories:'普通记忆', search:'搜索', keyword:'搜索记忆、凭据标识或用途', filter:'筛选', filterPh:'标识、用途或正文',
     searchError:'检索失败：', noHit:'没有匹配的记忆', empty:'这里还没有记忆', untitled:'无标题', results:'搜索结果',
     vault:'凭据库', vaultSub:'独立保险箱 · 不计入普通记忆', vaultEmpty:'保险箱是空的', vaultNoHit:'没有匹配的凭据', incomplete:'部分凭据未能参与搜索。',
@@ -36,6 +40,10 @@ function copy(locale) {
   } : {
     batch:'Batch maintenance', batchNames:{update:'Edit',move:'Move',delete:'Permanently delete'}, batchTarget:'Scope', batchPlane:'Current page of the selected plane', batchIds:'Complete IDs, one per line', batchConfirm:'Apply this preview', batchTitle:'New title (blank keeps current)', batchReadWhen:'New read when (blank keeps current)', batchBody:'New body (blank keeps current)', batchPreview:'Preview', batchNext:'Preview next page', batchChanged:'Review the receipt before continuing.',
     attachments:'Attachments', attachmentEmpty:'This record has no attachments.', upload:'Upload', download:'Download', removeAttachment:'Permanently remove',
+    budget:'Snapshot budget (UTF-8 bytes)', budgetReset:'Restore default', budgetCurrent:'Current', budgetDefault:'Default', budgetRange:'Allowed range',
+    budgetSaved:'Budget saved.', budgetRestored:'Default budget restored.', budgetError:'Enter a whole number within the allowed range.', previewRetry:'Reload preview',
+    budgetLoadError:'Cannot read the snapshot budget.', budgetOmitted:'{count} snapshot items did not fit. Search for them as needed.',
+    budgetWriteError:'Could not save the budget. Reload it to check.',
     title:'Memory', memories:'Memories', search:'Search', keyword:'Memories, credential names or purposes', filter:'Filter', filterPh:'Name, purpose or content',
     searchError:'Search failed: ', noHit:'No matching memories', empty:'No memories here yet', untitled:'Untitled', results:'Search results',
     vault:'Vault', vaultSub:'Stored separately from memories', vaultEmpty:'Vault is empty', vaultNoHit:'No matching credentials', incomplete:'Some credentials could not be searched.',
@@ -128,6 +136,9 @@ label{display:block;margin:10px 2px 4px}
 .meta span{color:var(--ink);white-space:pre-wrap}
 .body{white-space:pre-wrap;margin:0;padding:12px 14px;line-height:1.65;overflow-wrap:anywhere;user-select:text}
 #inject-text{max-height:48dvh;overflow:auto;font-size:13px;padding:8px 2px}
+#snapshot-budget{border-block-end:1px solid var(--line);padding-bottom:12px;margin-bottom:12px}
+#snapshot-budget .actions{justify-content:flex-start;flex-wrap:wrap}
+#snapshot-budget-input{max-width:15em;font-variant-numeric:tabular-nums}
 #dconfirm{padding:12px 14px;margin-bottom:10px;border:1px solid var(--line)}
 #dconfirmtext{margin:0 0 6px}
 #session-warning{color:var(--danger);background:var(--panel);margin:0;padding:12px max(12px,env(safe-area-inset-left));border-block-end:1px solid var(--line)}
@@ -197,7 +208,20 @@ function panelMarkup(t) {
           <div class="err" id="werr" role="alert"></div><button class="primary" id="wsave">${t.save}</button>
         </div></details>
         <details id="inject-panel"><summary>${t.injectTitle}</summary><div class="inner">
+          <form id="snapshot-budget" novalidate hidden>
+            <label for="snapshot-budget-input">${t.budget}</label>
+            <input id="snapshot-budget-input" type="number" inputmode="numeric" step="1" required aria-describedby="snapshot-budget-range">
+            <div id="snapshot-budget-range" class="hint"></div>
+            <div class="actions">
+              <button id="snapshot-budget-save" class="primary" type="submit">${t.save}</button>
+              <button id="snapshot-budget-reset" type="button">${t.budgetReset}</button>
+            </div>
+          </form>
+          <div id="snapshot-budget-error" class="err" role="alert"></div>
+          <div id="snapshot-budget-feedback" class="notice" role="status"></div>
           <div id="inject-note" class="hint" role="status"></div><div id="inject-stats" class="hint"></div>
+          <div id="inject-omitted" class="hint"></div>
+          <button id="inject-retry" type="button" hidden>${t.previewRetry}</button>
           <button id="inject-detail" disabled>${t.injectDetail}</button>
           <pre class="body hidden" id="inject-text" tabindex="0" aria-label="${t.injectDetail}"></pre>
         </div></details>
@@ -867,36 +891,134 @@ function runPanel(root, T, checkVault, request) {
   $('attach-upload').onclick = () => changeAttachment(detail?.id)
   $('wsave').onclick = () => create(false)
   $('vsave').onclick = () => create(true)
-  const suffix = T.zh ? '' : '?lang=en'
-  $('inject-panel').addEventListener('toggle', async () => {
-    const epoch = ++injectionEpoch
+  const locale = T.zh ? 'zh-CN' : 'en'
+  const suffix = '?lang=' + locale
+  const formatNumber = new Intl.NumberFormat(locale)
+  let budgetSettings, budgetSaving = false
+
+  function renderBudget(settings) {
+    budgetSettings = settings
+    hide('snapshot-budget', !settings?.supported)
+    if (!settings?.supported) return
+    const input = $('snapshot-budget-input')
+    input.min = settings.minBytes
+    input.max = settings.maxBytes
+    input.value = settings.maxContextBytes
+    input.defaultValue = settings.defaultBytes
+    $('snapshot-budget-range').textContent = [
+      T.budgetCurrent + ' ' + formatNumber.format(settings.maxContextBytes),
+      T.budgetDefault + ' ' + formatNumber.format(settings.defaultBytes),
+      T.budgetRange + ' ' + formatNumber.format(settings.minBytes) + '–' + formatNumber.format(settings.maxBytes),
+    ].join(' · ')
+    syncBudgetControls()
+  }
+
+  function syncBudgetControls() {
+    $('snapshot-budget-input').disabled = budgetSaving
+    $('snapshot-budget-save').disabled = budgetSaving
+    $('snapshot-budget-reset').disabled = budgetSaving || !budgetSettings?.customized
+  }
+
+  function clearPreview() {
     $('inject-text').textContent = ''
     $('inject-text').classList.add('hidden')
     $('inject-detail').disabled = true
-    if (!$('inject-panel').open) return
-    $('inject-note').textContent = T.loading
     $('inject-stats').textContent = ''
+    $('inject-omitted').textContent = ''
+  }
+
+  async function refreshPreview({ showText = false, force = false } = {}) {
+    const epoch = ++injectionEpoch
+    clearPreview()
+    hide('inject-retry', true)
+    $('inject-note').textContent = T.loading
     try {
-      const result = await api('injection', undefined, suffix)
+      const query = suffix + (showText ? '&preview=1' : '') + (force ? '&refresh=1' : '')
+      const result = await api('injection', undefined, query)
       if (epoch !== injectionEpoch) return
       $('inject-note').textContent = result.note
       $('inject-stats').textContent = result.stats
+      $('inject-omitted').textContent = result.omitted > 0
+        ? T.budgetOmitted.replace('{count}', formatNumber.format(result.omitted)) : ''
       $('inject-detail').disabled = !result.hasText
-    } catch { if (epoch === injectionEpoch) $('inject-note').textContent = T.injectUnavailable }
-  })
-  $('inject-detail').onclick = async () => {
-    const epoch = injectionEpoch
-    const button = $('inject-detail'), text = $('inject-text')
-    button.disabled = true
-    text.textContent = ''; text.classList.add('hidden')
-    try {
-      const result = await api('injection-text', undefined, suffix)
-      if (epoch !== injectionEpoch) return
-      text.textContent = result.text; text.classList.remove('hidden')
-    } catch (e) {
-      if (epoch === injectionEpoch) $('inject-note').textContent = e.message || T.injectUnavailable
-    } finally { if (epoch === injectionEpoch) button.disabled = false }
+      hide('inject-retry', !result.unavailable)
+      if (showText && result.hasText && typeof result.text === 'string') {
+        $('inject-text').textContent = result.text
+        $('inject-text').classList.remove('hidden')
+      }
+    } catch {
+      if (epoch === injectionEpoch) {
+        $('inject-note').textContent = T.injectUnavailable
+        hide('inject-retry', false)
+      }
+    }
   }
+
+  async function loadBudget() {
+    $('snapshot-budget-error').textContent = ''
+    try {
+      const settings = await api('snapshot-budget', undefined, suffix)
+      if ($('inject-panel').open && !budgetSaving) renderBudget(settings)
+    } catch {
+      if ($('inject-panel').open && !budgetSaving) {
+        $('snapshot-budget-error').textContent = T.budgetLoadError
+        hide('inject-retry', false)
+      }
+    }
+  }
+
+  async function saveBudget(reset) {
+    if (budgetSaving || !budgetSettings?.supported) return
+    $('snapshot-budget-error').textContent = ''
+    $('snapshot-budget-feedback').textContent = ''
+    const input = $('snapshot-budget-input')
+    const maxContextBytes = reset ? null : input.valueAsNumber
+    if (!reset && (!Number.isSafeInteger(maxContextBytes) || maxContextBytes < budgetSettings.minBytes || maxContextBytes > budgetSettings.maxBytes)) {
+      $('snapshot-budget-error').textContent = T.budgetError
+      input.setAttribute('aria-invalid', 'true')
+      focus('snapshot-budget-input')
+      return
+    }
+    input.removeAttribute('aria-invalid')
+    budgetSaving = true
+    syncBudgetControls()
+    try {
+      renderBudget(await api('snapshot-budget', { maxContextBytes }, suffix))
+      if (!$('inject-panel').open) return
+      $('snapshot-budget-feedback').textContent = reset ? T.budgetRestored : T.budgetSaved
+      await refreshPreview({ showText: true, force: true })
+    } catch (error) {
+      if ($('inject-panel').open) $('snapshot-budget-error').textContent = error.message
+    } finally {
+      budgetSaving = false
+      syncBudgetControls()
+    }
+  }
+  $('snapshot-budget').addEventListener('submit', event => {
+    event.preventDefault()
+    void saveBudget(false)
+  })
+  $('snapshot-budget-reset').onclick = () => saveBudget(true)
+  $('snapshot-budget-input').addEventListener('input', () => {
+    $('snapshot-budget-input').removeAttribute('aria-invalid')
+    $('snapshot-budget-error').textContent = ''
+    $('snapshot-budget-feedback').textContent = ''
+  })
+  $('inject-panel').addEventListener('toggle', () => {
+    ++injectionEpoch
+    clearPreview()
+    if (!$('inject-panel').open) return
+    if (!budgetSaving) hide('snapshot-budget', true)
+    $('snapshot-budget-error').textContent = ''
+    $('snapshot-budget-feedback').textContent = ''
+    void refreshPreview()
+    void loadBudget()
+  })
+  $('inject-retry').onclick = () => {
+    void refreshPreview({ force: true })
+    void loadBudget()
+  }
+  $('inject-detail').onclick = () => refreshPreview({ showText: true })
   overview()
   return { back, dispose }
 }
@@ -1020,7 +1142,7 @@ function readJsonBody(req) {
  * 独立构造路由 handler，供真实请求形态的测试复用。
  * 新宿主由 WebServer 做 Host/Origin/会话准入并传入 Peer；旧宿主由 Connection 校验。
  */
-export function createWebHandler({ backend, injectInfo }) {
+export function createWebHandler({ backend, injectInfo, snapshotBudget }) {
   return async (req, res, access) => {
     const url = new URL(req.url ?? '/', 'http://dsh.invalid')
     const path = url.pathname
@@ -1054,10 +1176,49 @@ export function createWebHandler({ backend, injectInfo }) {
     const action = path.slice(`${PREFIX}/api/`.length)
     const ok = (value) => sendJson(res, 200, value)
     try {
+      if (action === 'snapshot-budget' && (req.method === 'GET' || req.method === 'POST')) {
+        const copyForLanguage = copy(lang)
+        const get = typeof snapshotBudget?.read === 'function'
+        const canWrite = typeof snapshotBudget?.write === 'function'
+        if (!get || !canWrite) {
+          if (req.method === 'GET') ok({ ok: true, supported: false })
+          else sendJson(res, 404, { ok: false, reason: copyForLanguage.budgetLoadError })
+          return
+        }
+        if (req.method === 'GET') {
+          try { ok({ ok: true, supported: true, ...await snapshotBudget.read() }) }
+          catch { sendJson(res, 503, { ok: false, reason: copyForLanguage.budgetLoadError }) }
+          return
+        }
+        const parsed = await readJsonBody(req)
+        if (!parsed.ok) {
+          sendJson(res, parsed.status, { ok: false, reason: parsed.reason })
+          return
+        }
+        const { maxContextBytes } = parsed.value
+        if (!Object.hasOwn(parsed.value, 'maxContextBytes') || Object.keys(parsed.value).length !== 1 ||
+            (maxContextBytes !== null && !Number.isSafeInteger(maxContextBytes))) {
+          sendJson(res, 400, { ok: false, reason: copyForLanguage.budgetError })
+          return
+        }
+        try {
+          if (maxContextBytes !== null) {
+            const { minBytes, maxBytes } = await snapshotBudget.read()
+            if (maxContextBytes < minBytes || maxContextBytes > maxBytes) {
+              sendJson(res, 400, { ok: false, reason: copyForLanguage.budgetError })
+              return
+            }
+          }
+          ok({ ok: true, supported: true, ...await snapshotBudget.write(maxContextBytes) })
+        } catch { sendJson(res, 503, { ok: false, reason: copyForLanguage.budgetWriteError }) }
+        return
+      }
       if ((action === 'injection' || action === 'injection-text') && req.method === 'GET') {
-        const info = await injectInfo?.()
+        const info = await injectInfo?.({ force: url.searchParams.get('refresh') === '1' })
         const failed = info?.enabled === true && Boolean(info.error)
         const hasText = info?.enabled === true && !failed && typeof info.text === 'string' && info.text !== ''
+        const bytes = hasText ? Buffer.byteLength(info.text, 'utf8') : 0
+        const omitted = hasText && Number.isSafeInteger(info.omitted) && info.omitted > 0 ? info.omitted : 0
         const labels = words(lang)
         const unavailable = lang === 'en' ? 'Cannot read the injection snapshot' : '读不到注入快照'
         if (action === 'injection-text') {
@@ -1066,12 +1227,17 @@ export function createWebHandler({ backend, injectInfo }) {
             sendJson(res, failed ? 503 : 404, { ok: false, reason })
             return
           }
-          ok({ ok: true, text: info.text })
+          ok({ ok: true, text: info.text, bytes, omitted })
           return
         }
-        if (failed) { ok({ note: unavailable, stats: '', hasText: false }); return }
-        const { note, stats } = injectModel({ inject: info }, { locale: lang })
-        ok({ note, stats, hasText })
+        if (failed) { ok({ note: unavailable, stats: '', hasText: false, bytes, omitted, unavailable: true }); return }
+        const en = lang === 'en'
+        const note = !info?.enabled ? labels.injectOff : hasText
+          ? `${new Intl.NumberFormat(en ? 'en' : 'zh').format(bytes)} ${en ? 'bytes' : '字节'}`
+          : en ? 'No memories to preview.' : '没有可预览的记忆。'
+        const stats = hasText && info.stats ? labels.injectStats(info.stats.resident, info.stats.index, info.stats.folded) : ''
+        const showText = hasText && url.searchParams.get('preview') === '1'
+        ok({ note, stats, hasText, bytes, omitted, ...(showText && { text: info.text }) })
         return
       }
       if (action === 'state' && req.method === 'GET') {
