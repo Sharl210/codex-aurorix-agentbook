@@ -4,7 +4,7 @@ import { access, cp, mkdir, readFile, realpath, rename, rm, stat, writeFile } fr
 import { join, normalize } from 'node:path'
 import { homedir } from 'node:os'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { backendFor, runtimePaths } from './runtime.mjs'
+import { backendFor, readSettings, runtimePaths } from './runtime.mjs'
 
 const project = 'codex-aurorix-agentbook'
 const marketplace = 'aurorix-local'
@@ -221,6 +221,8 @@ async function probePlugin(paths, deadline = 10000) {
   return new Promise(resolve => {
     let buffer = ''
     let decided = false
+    let foundTools = false
+    let foundHooks = false
     const finish = result => {
       if (decided) return
       decided = true
@@ -251,9 +253,21 @@ async function probePlugin(paths, deadline = 10000) {
         if (reply.id === 0 && reply.result) {
           send({ method: 'initialized' })
           send({ id: 1, method: 'mcpServerStatus/list', params: { serverName: server, detail: 'toolsAndAuthOnly' } })
+          send({ id: 2, method: 'hooks/list', params: { cwds: [process.cwd()] } })
         }
-        if (reply.id === 1) return finish(Object.values(reply.result?.data || []).some(
-          entry => Object.hasOwn(entry?.tools ?? {}, 'aurorix_remember')))
+        if (reply.id === 1) {
+          foundTools = (reply.result?.data ?? []).some(entry =>
+            Object.hasOwn(entry.tools ?? {}, 'aurorix_remember'))
+          if (!foundTools) return finish(false)
+        }
+        if (reply.id === 2) {
+          const events = new Set((reply.result?.data ?? []).flatMap(entry => entry.hooks ?? [])
+            .filter(hook => hook.key?.startsWith(pluginId + ':'))
+            .map(hook => hook.eventName))
+          foundHooks = events.has('sessionStart') && events.has('userPromptSubmit')
+          if (!foundHooks) return finish(false)
+        }
+        if (foundTools && foundHooks) return finish(true)
       }
     })
   })
@@ -306,6 +320,7 @@ async function removeRegistration(paths, registration) {
 
 async function configure(paths, root, fallback) {
   if (fallback) {
+    console.error('[Aurorix] MCP 模式只提供对话工具，自动快照不可用。')
     configureFallback(paths, root)
     return 'fallback'
   }
@@ -316,13 +331,11 @@ async function configure(paths, root, fallback) {
     invokeCodex(paths, ['plugin', 'marketplace', 'add', root, '--json'])
     added = true
     invokeCodex(paths, ['plugin', 'add', pluginId, '--json'])
-    if (!await probePlugin(paths)) throw new Error('Codex 未发现 Aurorix 插件工具')
+    if (!await probePlugin(paths)) throw new Error('Codex 未能加载 Aurorix 工具或两个快照钩子')
     return 'plugin'
   } catch (error) {
     if (added) await removeRegistration(paths, 'plugin')
-    console.error('[Aurorix] 插件连接未通过检查，改用本地 MCP：' + error.message.slice(0, 500))
-    configureFallback(paths, root)
-    return 'fallback'
+    throw new Error('Aurorix 插件安装未通过检查：' + error.message.slice(0, 500), { cause: error })
   }
 }
 
@@ -359,6 +372,7 @@ export async function install(paths = runtimePaths(), { fallback = false, noHost
     let registration, androidHost, changed
     try {
       await stageProgram(paths, next)
+      await backendFor(paths).ensure()
       if (previous) {
         await removeRegistration(paths, previous.registration)
         await rename(root, retired)
@@ -464,6 +478,7 @@ export async function inspectInstall(paths = runtimePaths(), { checkBackend = fa
     node: process.version,
     codex: codex.status === 0 ? codex.stdout.trim() : null,
     registration: installed?.registration ?? null,
+    snapshotEnabled: (await readSettings(paths)).injectSnapshot,
     bookRoot: paths.bookRoot,
   }
   if (installed?.androidHost) {

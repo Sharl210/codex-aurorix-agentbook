@@ -4,7 +4,7 @@
 
 ## 安装
 
-选择系统和架构对应的 ZIP，解压后在包根目录执行。需要 Codex CLI 和 Node.js 22.19+。
+下载与系统和架构对应的 ZIP，解压后运行下面的安装命令。每个安装包自带匹配的记忆后端，首次使用时自动校验和准备。需要 Codex CLI 和 Node.js 22.19+，下文所列的 Android 客户端已自带 Node.js。
 
 **原生 Android（Codex for Android）**
 
@@ -19,7 +19,6 @@ AURORIX_NODE=/data/user/0/com.ce.ide/files/runtime/bin/node
 
 ```text
 node ./plugins/codex-aurorix-agentbook/scripts/agentbook.mjs install
-node ./plugins/codex-aurorix-agentbook/scripts/agentbook.mjs run
 ```
 
 `run` 启动 Codex CLI，并在 CLI 退出时关闭面板。已有本地桌面或 IDE 客户端的用户可从独立终端运行 `agentbook attach <Codex 客户端 PID>`，让面板跟随指定进程。进程启动时必须能读到安装了插件的 Codex 配置。WSL 2 里使用 WSL 2 安装包，独立安装在发行版的用户目录下。Windows 浏览器通过 WSL localhost 转发访问面板。若 Windows 上只有 npm 的 `codex.cmd` 入口，请先将 PowerShell 的 `$env:AURORIX_CODEX_BIN` 设为实际 `codex.exe` 的绝对路径。
@@ -29,7 +28,7 @@ node ./plugins/codex-aurorix-agentbook/scripts/agentbook.mjs run
 - 对话中说「请记住这条：每次交付都附上测试结果」，或「召回报表格式」。工具返回记录 ID、平面和修订号。
 - 在应用或 `run` 启动后，从另一终端执行 `node ./plugins/codex-aurorix-agentbook/scripts/agentbook.mjs open`。Android 使用上面的 `"$AURORIX_NODE"`。浏览器打开本机 **`http://127.0.0.1:5210/aurorix/`**，并用一次性入口完成登录。端口已被占用时先用 `doctor` 查看状态。对话工具可继续使用。
 - 网页支持六层浏览、搜索、编辑、附件、保险箱和快照预览。普通记忆删除会永久移除该记录及其库内附件副本。聊天和原始附件仍在原处。
-- 使用 `snapshot on` 启用会话快照，在 Codex 的 `/hooks` 中审查并信任 Aurorix 的两个钩子，再开一个新会话。默认仅按需召回。新会话、恢复和压缩重建时注入当前全量快照，提交后续消息时只补变更。快照正文只来自 `soul`、`profile` 和 `explicit`，其余层给出条数与版本。内置 Codex 记忆的设置由用户管理。
+- 安装后，在 Codex 的 `/hooks` 中审查并信任 Aurorix 的两个钩子，再开启新会话。快照默认自动注入。新会话、恢复和压缩重建时加载全量快照，后续消息只补变更。快照正文来自 `soul`、`profile` 和 `explicit`，其余层默认给出条数与版本。需要暂停自动注入时，可用 `snapshot off`。升级保留显式设置。
 - 用 `doctor --check-backend` 检查安装和库格式。通过对话添加附件前，用 `settings.json` 的 `attachmentRoots` 指定允许的绝对路径。网页可直接从文件选择器选文件。用 `update`、`rollback`、`uninstall` 管理程序。卸载保留记忆库。
 
 记忆默认保存在本机的 `$CODEX_HOME/aurorix-agentbook/book`，未设置 `CODEX_HOME` 时使用用户目录下的 `.codex`。使用 `export <新目录>` 生成普通记忆和附件的传输目录。用 `import <导出目录>` 导入到尚未创建的目标库。Windows 和 WSL 2 分别保存各自的数据，可用导出导入迁移，保险箱不随普通记录传输。

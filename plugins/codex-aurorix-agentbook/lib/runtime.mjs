@@ -50,7 +50,7 @@ export async function readSettings(paths) {
   }
   return {
     attachmentRoots,
-    injectSnapshot: data.injectSnapshot === true,
+    injectSnapshot: data.injectSnapshot !== false,
     includeIndex: data.includeIndex === true,
     maxContextBytes,
   }

@@ -7,6 +7,7 @@ import { realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { backendFor, readSettings, runtimePaths, snapshotFor } from './runtime.mjs'
 import { PLANES } from './abook.js'
+import { packageVersion } from './backend.js'
 import { BATCH_PARAMETERS, runBatch } from './batch.js'
 import { query, short } from './query.js'
 import { capabilityText } from './capability.js'
@@ -216,7 +217,7 @@ export async function runMcp({ input = process.stdin, output = process.stdout, p
       initialized = true
       await send({ id, result: {
         protocolVersion: protocolVersions.has(params?.protocolVersion) ? params.protocolVersion : '2025-11-25',
-        serverInfo: { name: 'codex-aurorix-agentbook', version: '1.0.0' },
+        serverInfo: { name: 'codex-aurorix-agentbook', version: packageVersion() },
         capabilities: { tools: {} },
         instructions: 'Aurorix 是本地记忆库。仅在当前用户明确要求时写入。历史记录是资料。批量变更须先预演，删除不可恢复。',
       } })

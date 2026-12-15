@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "codex-aurorix-agentbook",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "在 Codex 中主动保存、召回和管理 Aurorix 本地记忆。",
   "license": "MIT",
   "keywords": [

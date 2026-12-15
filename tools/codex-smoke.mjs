@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
-const marketplace = resolve(process.argv[2] ?? root)
+const bundle = resolve(process.argv[2] ?? root)
+const pluginRoot = join(bundle, 'plugins/codex-aurorix-agentbook')
+const agentbook = join(pluginRoot, 'scripts/agentbook.mjs')
+const manifest = JSON.parse(await readFile(join(pluginRoot, 'plugin.json'), 'utf8'))
 const platformTarget = {
   linux: { x64: 'x86_64-unknown-linux-musl', arm64: 'aarch64-unknown-linux-musl' },
   win32: { x64: 'x86_64-pc-windows-msvc', arm64: 'aarch64-pc-windows-msvc' },
@@ -19,29 +22,45 @@ const packagedCodex = join(root, '.cache/codex-cli/node_modules/@openai',
 const codex = process.env.AURORIX_TEST_CODEX ?? (process.platform === 'android'
   ? join(homedir(), 'runtime/bin/codex')
   : packagedCodex)
+const node = process.platform === 'android' ? join(homedir(), 'runtime/bin/node') : process.execPath
 const privateTmp = process.platform === 'android' ? homedir() : tmpdir()
 const temporaryDir = await mkdtemp(join(privateTmp, 'agentbook-codex-smoke-'))
 const env = {
   ...process.env,
   CODEX_HOME: join(temporaryDir, 'codex-home'),
   AURORIX_DATA_DIR: join(temporaryDir, 'plugin-data'),
+  AURORIX_CODEX_BIN: codex,
 }
-const config = ['--disable', 'remote_plugin', '--disable', 'recommended_plugins', '--disable', 'memories']
+delete env.ABOOK_BIN
+delete env.ABOOK_ROOT
 
-function command(args) {
-  const result = spawnSync(codex, [...config, ...args], {
+const toolNames = [
+  'aurorix_abook',
+  'aurorix_attach',
+  'aurorix_batch',
+  'aurorix_curate',
+  'aurorix_guide',
+  'aurorix_recall',
+  'aurorix_remember',
+  'aurorix_snapshot',
+  'aurorix_spec',
+]
+const pluginId = 'codex-aurorix-agentbook@aurorix-local'
+
+function command(executable, args) {
+  const result = spawnSync(executable, args, {
     env,
     cwd: temporaryDir,
     encoding: 'utf8',
-    timeout: 40_000,
+    timeout: 60_000,
   })
   if (result.error) throw result.error
-  assert.equal(result.status, 0, `Codex CLI failed (${args.join(' ')}): ${result.stderr}`)
+  assert.equal(result.status, 0, `Command failed (${args.join(' ')}): ${result.stderr}`)
   return result.stdout
 }
 
 async function inventory() {
-  const child = spawn(codex, [...config, 'app-server', '--stdio'], {
+  const child = spawn(codex, ['app-server', '--stdio'], {
     env, cwd: temporaryDir, stdio: ['pipe', 'pipe', 'inherit'],
   })
   const completed = new Promise(resolveExit => {
@@ -54,6 +73,8 @@ async function inventory() {
   const send = (method, id, params) => child.stdin.write(
     JSON.stringify({ jsonrpc: '2.0', method, ...(id === undefined ? {} : { id }), params }) + '\n',
   )
+  let tools
+  let hooks
   try {
     send('initialize', 1, {
       clientInfo: { name: 'aurorix-ci', version: '1.0.0' },
@@ -65,11 +86,17 @@ async function inventory() {
         assert.ok(message.result, JSON.stringify(message.error))
         send('initialized', undefined, {})
         send('mcpServerStatus/list', 2, { limit: 50, detail: 'toolsAndAuthOnly' })
+        send('hooks/list', 3, { cwds: [temporaryDir] })
       }
       if (message.id === 2) {
         assert.ok(message.result?.data, JSON.stringify(message.error))
-        return message.result.data
+        tools = message.result.data
       }
+      if (message.id === 3) {
+        assert.ok(message.result?.data, JSON.stringify(message.error))
+        hooks = message.result.data.flatMap(entry => entry.hooks)
+      }
+      if (tools && hooks) return { tools, hooks }
     }
     throw new Error('Codex app-server closed before it returned inventory')
   } finally {
@@ -84,20 +111,35 @@ async function inventory() {
 
 try {
   await mkdir(env.CODEX_HOME)
-  console.log(command(['--version']).trim())
-  command(['plugin', 'marketplace', 'add', marketplace])
-  command(['plugin', 'add', 'codex-aurorix-agentbook@aurorix-local'])
-  const servers = await inventory()
-  const found = servers.filter(server =>
-    Object.values(server.tools ?? {}).some(tool => tool.name === 'aurorix_recall') ||
-    Object.hasOwn(server.tools ?? {}, 'aurorix_recall'))
-  assert.equal(found.length, 1, JSON.stringify(servers.map(({ name, toolsError, tools }) =>
-    ({ name, toolsError, toolNames: Object.keys(tools ?? {}) }))))
-  for (const tool of ['aurorix_recall', 'aurorix_remember', 'aurorix_batch', 'aurorix_snapshot']) {
-    assert.ok(Object.hasOwn(found[0].tools, tool) ||
-      Object.values(found[0].tools).some(definition => definition.name === tool), tool)
-  }
-  console.log(`Codex installed the marketplace plugin and discovered ${Object.keys(found[0].tools).length} tools`)
+  await writeFile(join(env.CODEX_HOME, 'config.toml'), [
+    '[features]',
+    'remote_plugin = false',
+    'recommended_plugins = false',
+    'memories = false',
+    '',
+  ].join('\n'))
+
+  console.log(command(codex, ['--version']).trim())
+  const installed = JSON.parse(command(node, [agentbook, 'install', '--no-host-patch']))
+  assert.equal(installed.registration, 'plugin', 'Installer must register the Codex plugin')
+  const catalog = JSON.parse(command(codex, ['plugin', 'list', '--marketplace', 'aurorix-local', '--json']))
+  const plugin = catalog.installed.find(entry => entry.pluginId === pluginId)
+  assert.equal(plugin?.version, manifest.version, 'Installed plugin version must match the bundle')
+  assert.equal(plugin?.enabled, true, 'Installed plugin must be enabled')
+
+  const { tools, hooks } = await inventory()
+  const found = tools.map(server => Object.entries(server.tools ?? {}).map(([name, tool]) => tool.name ?? name))
+    .filter(names => names.some(name => name.startsWith('aurorix_')))
+  assert.equal(found.length, 1, 'Codex must discover exactly one Aurorix MCP server')
+  assert.deepEqual(found[0].sort(), toolNames)
+
+  const aurorixHooks = hooks.filter(hook => hook.key.startsWith(pluginId + ':'))
+  assert.deepEqual(aurorixHooks.map(hook => hook.eventName).sort(), ['sessionStart', 'userPromptSubmit'])
+
+  const doctor = JSON.parse(command(node, [agentbook, 'doctor', '--check-backend']))
+  assert.equal(doctor.snapshotEnabled, true, 'A new install must enable snapshots by default')
+  assert.match(doctor.backend, /^abook 1\.9\.7\b/, 'Packaged abook must run in a clean profile')
+  console.log(`Codex installed Aurorix ${plugin.version} and discovered nine tools and two hooks. The bundled abook runs.`)
 } finally {
   await rm(temporaryDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
 }

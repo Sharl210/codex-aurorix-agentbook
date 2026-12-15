@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
 import { once } from 'node:events'
 import { createInterface } from 'node:readline'
 import { resolve, join } from 'node:path'
@@ -105,14 +105,14 @@ test('真实 MCP 跨进程保存和复读，批量预演、修订冲突、转层
   }
 })
 
-test('启用后的钩子输出全量、差量和压缩重建，按需层正文不进入快照', { timeout: 90000 }, async t => {
+test('全新安装默认注入全量和差量，且尊重显式关闭', { timeout: 90000 }, async t => {
   const paths = await sandbox(t)
   const backend = backendFor(paths)
   const event = { session_id: 'synthetic-session', hook_event_name: 'SessionStart', source: 'startup' }
   assert.deepEqual(await hookResult(event, paths), {})
   assert.equal((await backend.write({ plane: 'rules', title: '按需层', body: '按需专用正文' })).ok, true)
   assert.equal((await backend.write({ plane: 'profile', title: '驻留层', body: '常驻合成正文' })).ok, true)
-  await writeFile(paths.configFile, JSON.stringify({ injectSnapshot: true }))
+  await assert.rejects(stat(paths.configFile), { code: 'ENOENT' })
   const full = (await hookResult(event, paths)).hookSpecificOutput.additionalContext
   assert.match(full, /aurorix-memory full/)
   assert.match(full, /常驻合成正文/)
@@ -127,6 +127,9 @@ test('启用后的钩子输出全量、差量和压缩重建，按需层正文�
   const afterCompact = (await hookResult({ ...event, source: 'compact' }, paths)).hookSpecificOutput.additionalContext
   assert.match(afterCompact, /aurorix-memory full/)
   assert.match(afterCompact, /常驻合成正文/)
+  await writeFile(paths.configFile, JSON.stringify({ injectSnapshot: false }))
+  assert.deepEqual(await hookResult(event, paths), {})
+  assert.deepEqual(await hookResult(submit, paths), {})
 })
 
 test('导出导入保留原始 ID 和附件，验证清单并拒绝覆盖现有库', { timeout: 90000 }, async t => {
