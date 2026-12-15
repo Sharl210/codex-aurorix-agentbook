@@ -1,7 +1,8 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { createServer, createConnection } from 'node:net'
-import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { lstat, mkdir, mkdtemp, readFile, rename, rm, rmdir, writeFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
 import { backendFor, runtimePaths, snapshotFor, SNAPSHOT_PREAMBLE, SNAPSHOT_PREAMBLE_BYTES } from './runtime.mjs'
 import { memoryFrame } from './memory-context.js'
 import { getSnapshotBudget, setSnapshotBudget } from './lifecycle-install.mjs'
@@ -14,6 +15,11 @@ const statePath = paths => join(paths.dataDir, 'panel-control.json')
 const socketPath = (paths, nonce) => process.platform === 'win32'
   ? `\\\\.\\pipe\\aurorix-agentbook-${nonce}`
   : join(paths.dataDir, `ui-${nonce}.sock`)
+// Darwin leaves 103 bytes before the terminating NUL. Leave the same margin
+// on other Unix hosts and keep the fallback in a private filesystem directory.
+const unixPathLimit = 103
+const shortSocketRoot = () => process.platform === 'android' ? join(homedir(), 'usr', 'tmp') : '/tmp'
+const shortSocketName = 'panel.sock'
 
 function promptError(message, code) {
   return Object.assign(new Error(message), { code })
@@ -27,10 +33,27 @@ async function readControl(paths) {
     throw new Error('面板控制文件的权限应为 0600')
   }
   const state = JSON.parse(await readFile(filename, 'utf8'))
-  if (!TOKEN.test(state.token) || !NONCE.test(state.nonce) || typeof state.pid !== 'number') {
+  if (!state || !TOKEN.test(state.token) || !NONCE.test(state.nonce) ||
+      !Number.isSafeInteger(state.pid) || state.pid <= 0 ||
+      (state.socketDir !== undefined && (process.platform === 'win32' ||
+        typeof state.socketDir !== 'string' || dirname(state.socketDir) !== shortSocketRoot() ||
+        resolve(state.socketDir) !== state.socketDir ||
+        !/^aurx-[A-Za-z0-9]{6}$/.test(state.socketDir.slice(shortSocketRoot().length + 1))))) {
     throw new Error('面板控制文件格式无效')
   }
   return state
+}
+
+async function controlEndpoint(paths, state) {
+  if (!state.socketDir) return socketPath(paths, state.nonce)
+  const directory = await lstat(state.socketDir)
+  if (!directory.isDirectory() || directory.uid !== process.getuid() || directory.mode & 0o077) {
+    throw new Error('面板控制目录无效')
+  }
+  const endpoint = join(state.socketDir, shortSocketName)
+  const socket = await lstat(endpoint)
+  if (!socket.isSocket() || socket.uid !== process.getuid()) throw new Error('面板控制通道无效')
+  return endpoint
 }
 
 function readOneLine(socket, timeout = 2000) {
@@ -61,10 +84,11 @@ export async function panelControl(paths = runtimePaths(), command = 'status') {
     if (error.code === 'ENOENT') throw promptError('面板未启动，请启动 Codex 应用或使用 agentbook run。', 'PANEL_OFFLINE')
     throw error
   }
-  const socket = createConnection(socketPath(paths, state.nonce))
-  const reply = readOneLine(socket)
-  socket.once('connect', () => socket.write(JSON.stringify({ token: state.token, command }) + '\n'))
+  let socket
   try {
+    socket = createConnection(await controlEndpoint(paths, state))
+    const reply = readOneLine(socket)
+    socket.once('connect', () => socket.write(JSON.stringify({ token: state.token, command }) + '\n'))
     const result = JSON.parse(await reply)
     if (!result.ok) throw new Error('面板控制请求未获批准')
     return result
@@ -74,7 +98,7 @@ export async function panelControl(paths = runtimePaths(), command = 'status') {
     }
     throw error
   } finally {
-    socket.destroy()
+    socket?.destroy()
   }
 }
 
@@ -98,7 +122,8 @@ export async function startApplicationPanel({ paths = runtimePaths(), port = PAN
   })
   const token = randomBytes(32).toString('hex')
   const nonce = randomBytes(8).toString('hex')
-  const socketName = socketPath(paths, nonce)
+  let socketName = socketPath(paths, nonce)
+  let socketDir
   const filename = statePath(paths)
   const staging = `${filename}.${nonce}.tmp`
   const sockets = new Set()
@@ -133,10 +158,14 @@ export async function startApplicationPanel({ paths = runtimePaths(), port = PAN
       if (state.nonce === nonce) await rm(filename, { force: true })
     } catch {}
     await Promise.allSettled([stopControl, panel.close()])
-    if (process.platform !== 'win32') await rm(socketName, { force: true }).catch(() => {})
+    if (socketDir) await rmdir(socketDir).catch(() => {})
   })()
 
   try {
+    if (process.platform !== 'win32' && Buffer.byteLength(socketName) > unixPathLimit) {
+      socketDir = await mkdtemp(join(shortSocketRoot(), 'aurx-'))
+      socketName = join(socketDir, shortSocketName)
+    }
     await new Promise((resolve, reject) => {
       control.once('error', reject)
       control.listen(socketName, () => {
@@ -145,7 +174,7 @@ export async function startApplicationPanel({ paths = runtimePaths(), port = PAN
         resolve()
       })
     })
-    await writeFile(staging, JSON.stringify({ nonce, token, pid: process.pid }), { mode: 0o600, flag: 'wx' })
+    await writeFile(staging, JSON.stringify({ nonce, token, pid: process.pid, socketDir }), { mode: 0o600, flag: 'wx' })
     await rename(staging, filename)
     return { origin: panel.origin, issueOpenUrl: panel.issueOpenUrl, close }
   } catch (error) {

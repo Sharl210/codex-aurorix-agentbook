@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { lstat, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -41,4 +41,24 @@ test('panel admits one owner, issues private browser entry and releases the port
 
 test('Android patch refuses a host with an unverified checksum', () => {
   assert.throws(() => patchAndroidHost('let shuttingDown = false;', 'file:///unknown'), /尚未验证/)
+})
+
+test('panel control works when the UTF-8 data directory exceeds the Unix socket limit', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'aurx-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const data = join(root, '长目录'.repeat(15))
+  const paths = runtimePaths({ AURORIX_DATA_DIR: data })
+  const panel = await startApplicationPanel({ paths, port: 0 })
+  t.after(() => panel.close())
+  const { socketDir } = JSON.parse(await readFile(join(data, 'panel-control.json'), 'utf8'))
+  assert.equal(typeof socketDir, 'string')
+  assert.equal((await lstat(socketDir)).mode & 0o777, 0o700)
+  assert.ok((await lstat(join(socketDir, 'panel.sock'))).isSocket())
+  assert.equal((await panelControl(paths)).origin, panel.origin)
+  assert.match((await panelControl(paths, 'open')).url, /\/aurorix\/#open=[a-f0-9]{64}$/)
+  await panel.close()
+  await assert.rejects(lstat(socketDir), { code: 'ENOENT' })
+  await assert.rejects(panelControl(paths), { code: 'PANEL_OFFLINE' })
 })
