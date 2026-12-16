@@ -97,4 +97,4 @@ python tools/package.py build --target android-arm64 --out dist
 
 将 `android-arm64` 替换为需要的目标，使用 `python tools/package.py --help` 列出目标。测试应在该目标的实际环境运行。GitHub Actions 对 Android、Linux、WSL 2 和 macOS 使用校验过 SHA-256 的上游后端。Windows 使用固定版本的 abook 源码，在原生运行器上编译并验证文件同步修复后打包。Android 宿主和 WSL 2 的生命周期验证需要对应环境。
 
-本项目在 MIT 许可下移植自 [dsh-aurorix-agentbook](https://github.com/Sharl210/dsh-aurorix-agentbook/tree/404e4bb8fd7d3a9bb1f10e867ae9e5c342358ca2)，使用 [abook v1.9.7](https://github.com/Sharl210/abook/releases/tag/v1.9.7)。
+本项目在 MIT 许可下移植自 [dsh-aurorix-agentbook](https://github.com/Sharl210/dsh-aurorix-agentbook/tree/404e4bb8fd7d3a9bb1f10e867ae9e5c342358ca2)，使用 [abook v1.10.0](https://github.com/Sharl210/abook/releases/tag/v1.10.0)。

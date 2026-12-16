@@ -18,9 +18,9 @@ import tempfile
 from urllib.request import Request, urlopen
 
 
-ABOOK_VERSION = "1.9.7"
-ABOOK_COMMIT = "c2112639a9feaa70e8d40f2959ee624472108f33"
-ARCHIVE_SHA256 = "fce097b69facb4cffeca8e67f718b3c8faee5cc42cd5ceb818e1a5227b93c61b"
+ABOOK_VERSION = "1.10.0"
+ABOOK_COMMIT = "e01ac4183549220987e6061d70cc37664e72ab7b"
+ARCHIVE_SHA256 = "aa46ea6778959e83cbde4cb923c627eb049eb186bce6a9e539d87eff2173e258"
 ARCHIVE_URL = f"https://codeload.github.com/Sharl210/abook/tar.gz/{ABOOK_COMMIT}"
 MAX_ARCHIVE_BYTES = 8 * 1024 * 1024
 RUST_VERSION = "1.96.0"
@@ -172,6 +172,10 @@ def build(target, output):
         env = rust_environment(work)
         launcher = ensure_rustup(triple, work, env)
         subprocess.run(
+            [*launcher, "cargo", "fetch", "--locked", "--target", triple],
+            cwd=source, env=env, check=True, stdout=sys.stderr, timeout=300,
+        )
+        subprocess.run(
             [*launcher, "cargo", "build", "--release", "--frozen", "--target", triple,
              "--target-dir", str(target_dir)],
             cwd=source, env=env, check=True, stdout=sys.stderr, timeout=600,
@@ -185,7 +189,8 @@ def build(target, output):
     digest = f"{sha256(contents).hexdigest()}  {name}\n"
     output.mkdir(parents=True, exist_ok=True)
     publish_file(output / name, contents)
-    publish_file(output / f"{name}.sha256", digest.encode("ascii"))
+    provenance = f"# abook v{ABOOK_VERSION}\n"
+    publish_file(output / f"{name}.sha256", (digest + provenance).encode("ascii"))
     print(digest, end="")
 
 

@@ -157,7 +157,7 @@ try {
 
   const doctor = JSON.parse(command(node, [agentbook, 'doctor', '--check-backend']))
   assert.equal(doctor.snapshotEnabled, true, 'A new install must enable snapshots by default')
-  assert.match(doctor.backend, /^abook 1\.9\.7\b/, 'Packaged abook must run in a clean profile')
+  assert.match(doctor.backend, /^abook 1\.10\.0\b/, 'Packaged abook must run in a clean profile')
   console.log(`Codex installed Aurorix ${plugin.version} and discovered twelve tools, the panel resource and two hooks. The bundled abook runs.`)
 } finally {
   await rm(temporaryDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })

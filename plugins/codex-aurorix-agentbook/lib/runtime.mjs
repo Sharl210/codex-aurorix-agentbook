@@ -7,7 +7,7 @@ import { getLibrarySettings, readSettingsFile } from './library-settings.mjs'
 import { buildSnapshot, librarySignature } from './snapshot.js'
 import { createThemeClient } from './theme.js'
 
-export const BACKEND_VERSION = '1.9.7'
+export const BACKEND_VERSION = '1.10.0'
 export const DEFAULT_SNAPSHOT_BYTES = 24000
 export const MIN_SNAPSHOT_BYTES = 1024
 export const MAX_SNAPSHOT_BYTES = 96000

@@ -16,10 +16,9 @@ ROOT = Path(__file__).resolve().parent.parent
 NAME = "codex-aurorix-agentbook"
 PLUGIN = Path("plugins", NAME)
 VENDOR = ROOT / PLUGIN / "vendor"
-PIN = "404e4bb8fd7d3a9bb1f10e867ae9e5c342358ca2"
-ABOOK_VERSION = "1.9.7"
-SUMS_SHA256 = "bfaa9e8ddd03bbe769a0697f179d63d0a73c8e8eac2955bd67ae5213da122125"
-ASSET_SOURCE = f"https://raw.githubusercontent.com/Sharl210/dsh-aurorix-agentbook/{PIN}/vendor/"
+ABOOK_VERSION = "1.10.0"
+SUMS_SHA256 = "d0c5f9271e5ddefdc9d5173dec9e8260a59920434f5740599c84c19e077b0738"
+ASSET_SOURCE = f"https://github.com/Sharl210/abook/releases/download/v{ABOOK_VERSION}/"
 TARGETS = {
     "android-arm64": "abook-aarch64-linux-android",
     "linux-x64": "abook-x86_64-unknown-linux-musl",
@@ -78,9 +77,11 @@ def backend_asset(target):
 def asset_checksum(asset):
     if asset.endswith("-pc-windows-msvc.exe"):
         sidecar = clean_file(PLUGIN / "vendor" / (asset + ".sha256"))
-        line = sidecar.read_text(encoding="ascii").strip()
-        match = re.fullmatch(r"([a-f0-9]{64})  " + re.escape(asset), line)
-        if not match:
+        lines = sidecar.read_text(encoding="ascii").splitlines()
+        if len(lines) != 2 or lines[1] != f"# abook v{ABOOK_VERSION}":
+            raise ValueError(f"{asset} must be rebuilt for abook v{ABOOK_VERSION} via tools/build-windows-abook.py")
+        match = re.fullmatch(r"([a-f0-9]{64})  " + re.escape(asset), lines[0])
+        if match is None:
             raise ValueError(f"invalid Windows build checksum for {asset}")
         return match[1]
     return sums()[asset]
