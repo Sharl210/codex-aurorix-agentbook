@@ -1,10 +1,13 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { once } from 'node:events'
 import { createServer, createConnection } from 'node:net'
 import { lstat, mkdir, mkdtemp, readFile, rename, rm, rmdir, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { backendFor, runtimePaths, snapshotFor, SNAPSHOT_PREAMBLE, SNAPSHOT_PREAMBLE_BYTES } from './runtime.mjs'
+import { setTimeout as delay } from 'node:timers/promises'
+import { activeRuntimePaths, backendFor, runtimePaths, snapshotFor, SNAPSHOT_PREAMBLE, SNAPSHOT_PREAMBLE_BYTES } from './runtime.mjs'
 import { memoryFrame } from './memory-context.js'
+import { getLibrarySettings, listLibraryFolders, setLibraryRoot } from './library-settings.mjs'
 import { getSnapshotBudget, setSnapshotBudget } from './lifecycle-install.mjs'
 import { startWebPanel } from './web-server.mjs'
 
@@ -103,17 +106,25 @@ export async function panelControl(paths = runtimePaths(), command = 'status') {
 }
 
 export async function startApplicationPanel({ paths = runtimePaths(), port = PANEL_PORT } = {}) {
-  const backend = backendFor(paths)
   await mkdir(paths.dataDir, { recursive: true, mode: 0o700 })
   const panel = await startWebPanel({
-    backend,
+    backendForRequest: async selected => backendFor(await activeRuntimePaths(paths, selected)),
+    library: {
+      read: () => getLibrarySettings(paths),
+      write: (path, version) => setLibraryRoot(paths, path, version, async bookRoot => {
+        const initialized = await backendFor({ ...paths, bookRoot }, { fresh: true }).context()
+        if (!initialized.ok) throw Object.assign(new Error(initialized.reason), { code: 'unwritable_path' })
+      }),
+      folders: path => listLibraryFolders(paths, path),
+    },
     port,
     snapshotBudget: {
       read: () => getSnapshotBudget(paths),
       write: bytes => setSnapshotBudget(paths, bytes),
     },
-    injectInfo: async ({ force } = {}) => {
-      const snapshot = await snapshotFor(backend, paths, { force, reservedBytes: SNAPSHOT_PREAMBLE_BYTES, themeTimeoutMs: 3000 })
+    injectInfo: async ({ force, selected } = {}) => {
+      const active = await activeRuntimePaths(paths, selected)
+      const snapshot = await snapshotFor(backendFor(active), active, { force, reservedBytes: SNAPSHOT_PREAMBLE_BYTES, themeTimeoutMs: 3000 })
       const { enabled, error, projection, stats } = snapshot
       if (error || !enabled || !stats?.total) return { enabled, error, text: '', bytes: 0, omitted: 0 }
       const text = SNAPSHOT_PREAMBLE + memoryFrame([], projection)
@@ -142,7 +153,7 @@ export async function startApplicationPanel({ paths = runtimePaths(), port = PAN
       const status = { ok: true, pid: process.pid, origin: panel.origin }
       if (request.command === 'status') return socket.end(JSON.stringify(status) + '\n')
       if (request.command === 'open') {
-        return socket.end(JSON.stringify({ ...status, url: panel.issueOpenUrl() }) + '\n')
+        return socket.end(JSON.stringify({ ...status, url: panel.url }) + '\n')
       }
       socket.end('{"ok":false}\n')
     }).catch(() => socket.destroy())
@@ -176,7 +187,7 @@ export async function startApplicationPanel({ paths = runtimePaths(), port = PAN
     })
     await writeFile(staging, JSON.stringify({ nonce, token, pid: process.pid, socketDir }), { mode: 0o600, flag: 'wx' })
     await rename(staging, filename)
-    return { origin: panel.origin, issueOpenUrl: panel.issueOpenUrl, close }
+    return { origin: panel.origin, url: panel.url, close }
   } catch (error) {
     await rm(staging, { force: true }).catch(() => {})
     await close()
@@ -184,6 +195,28 @@ export async function startApplicationPanel({ paths = runtimePaths(), port = PAN
   }
 }
 
-export function startAndroidHostPanel() {
-  return startApplicationPanel()
+// Each stdio session may serve the panel. An existing listener remains the
+// sole owner, and a concurrent session can take over when that owner exits.
+export async function ownPanelWhileConnected({ paths, port, signal, reportError }) {
+  while (!signal.aborted) {
+    let panel
+    try {
+      panel = await startApplicationPanel({ paths, port })
+    } catch (error) {
+      if (error.code !== 'EADDRINUSE') {
+        if (!signal.aborted) reportError(error)
+        return
+      }
+      await delay(500, undefined, { signal, ref: false }).catch(error => {
+        if (error.name !== 'AbortError') throw error
+      })
+      continue
+    }
+    try {
+      if (!signal.aborted) await once(signal, 'abort')
+    } finally {
+      await panel.close()
+    }
+    return
+  }
 }

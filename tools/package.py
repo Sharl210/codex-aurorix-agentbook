@@ -39,6 +39,7 @@ ROOT_FILES = (
     Path("README.md"),
     Path("NOTICE"),
     Path(".agents/plugins/marketplace.json"),
+    Path("tools/merge-legacy-backup.py"),
 )
 PLUGIN_FILES = (
     Path("LICENSE"),

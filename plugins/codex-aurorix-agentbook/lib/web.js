@@ -12,7 +12,7 @@ import { displayReadWhen } from './message-memory.js'
 import { words } from './words.js'
 
 
-// 静态页面不含记忆内容。浏览器凭一次性打开码获取访问会话。
+// 静态页面不含记忆内容。数据由同源的本机 API 提供。
 function copy(locale) {
   const zh = !String(locale).toLowerCase().startsWith('en')
   const { injectDetail, vaultSingleLine, vaultBodyEnd } = words(locale)
@@ -24,6 +24,12 @@ function copy(locale) {
     budgetSaved:'已保存预算。', budgetRestored:'已恢复默认预算。', budgetError:'请输入范围内的整数。', previewRetry:'重新加载预览',
     budgetLoadError:'暂时无法读取快照预算。', budgetOmitted:'预算不足，未载入 {count} 项。需要时可检索。',
     budgetWriteError:'无法保存预算，请重新加载后核对。',
+    library:'记忆库位置', libraryPath:'目录路径', libraryBrowse:'浏览目录', libraryReset:'使用默认路径',
+    librarySaved:'已切换记忆库。', libraryDefault:'已恢复默认路径。', libraryLoadError:'读不到当前路径。',
+    libraryEnter:'请输入记忆库的绝对目录路径。', folderUp:'上一级', folderUse:'选择当前目录',
+    folderEmpty:'没有子目录。', folderRetry:'重新读取',
+    folderPlaces:{home:'主目录', data:'插件目录', shared:'共享存储', mounted:'挂载目录', root:'文件系统根目录'},
+    libraryChanged:'记忆库已在另一处切换。请重新加载后再操作。', libraryReload:'重新加载面板',
     title:'记忆库', memories:'普通记忆', search:'搜索', keyword:'搜索记忆、凭据标识或用途', filter:'筛选', filterPh:'标识、用途或正文',
     searchError:'检索失败：', noHit:'没有匹配的记忆', empty:'这里还没有记忆', untitled:'无标题', results:'搜索结果',
     vault:'凭据库', vaultSub:'独立保险箱 · 不计入普通记忆', vaultEmpty:'保险箱是空的', vaultNoHit:'没有匹配的凭据', incomplete:'部分凭据未能参与搜索。',
@@ -44,6 +50,12 @@ function copy(locale) {
     budgetSaved:'Budget saved.', budgetRestored:'Default budget restored.', budgetError:'Enter a whole number within the allowed range.', previewRetry:'Reload preview',
     budgetLoadError:'Cannot read the snapshot budget.', budgetOmitted:'{count} snapshot items did not fit. Search for them as needed.',
     budgetWriteError:'Could not save the budget. Reload it to check.',
+    library:'Library location', libraryPath:'Directory path', libraryBrowse:'Browse folders', libraryReset:'Use default path',
+    librarySaved:'Library switched.', libraryDefault:'Default path restored.', libraryLoadError:'Cannot read the current path.',
+    libraryEnter:'Enter an absolute path to the library directory.', folderUp:'Up one level', folderUse:'Select current folder',
+    folderEmpty:'No subfolders.', folderRetry:'Reload',
+    folderPlaces:{home:'Home', data:'Plugin data', shared:'Shared storage', mounted:'Mounted volumes', root:'File system root'},
+    libraryChanged:'The library changed elsewhere. Reload the panel before continuing.', libraryReload:'Reload panel',
     title:'Memory', memories:'Memories', search:'Search', keyword:'Memories, credential names or purposes', filter:'Filter', filterPh:'Name, purpose or content',
     searchError:'Search failed: ', noHit:'No matching memories', empty:'No memories here yet', untitled:'Untitled', results:'Search results',
     vault:'Vault', vaultSub:'Stored separately from memories', vaultEmpty:'Vault is empty', vaultNoHit:'No matching credentials', incomplete:'Some credentials could not be searched.',
@@ -141,8 +153,20 @@ label{display:block;margin:10px 2px 4px}
 #snapshot-budget-input{max-width:15em;font-variant-numeric:tabular-nums}
 #dconfirm{padding:12px 14px;margin-bottom:10px;border:1px solid var(--line)}
 #dconfirmtext{margin:0 0 6px}
-#session-warning{color:var(--danger);background:var(--panel);margin:0;padding:12px max(12px,env(safe-area-inset-left));border-block-end:1px solid var(--line)}
-#session-warning:not([hidden])~.screen{visibility:hidden}
+#library-settings .actions{justify-content:flex-start;flex-wrap:wrap}
+#book #library-path{font-family:ui-monospace,monospace}
+#book #library-browse{margin-top:0}
+@media(max-width:420px){#library-settings .fieldrow{flex-wrap:wrap}#book #library-browse{min-height:38px;padding-inline:4px}}
+#folder-dialog{color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px;width:min(36rem,calc(100% - 24px));max-height:calc(100dvh - 24px);overflow:auto}
+#folder-dialog::backdrop{background:#0008}
+#folder-dialog h2{font-size:17px;margin:0}
+#folder-path{display:block;font-size:.87em;overflow-wrap:anywhere;padding:10px 2px}
+#folder-roots{display:flex;align-items:center;flex-wrap:wrap;gap:4px}
+#folder-list{max-height:min(32dvh,280px);overflow:auto;border-block:1px solid var(--line)}
+#folder-dialog .actions{flex-wrap:wrap;margin-top:10px}
+#book #folder-dialog .item{margin-top:0}
+#book #library-changed{padding:9px 12px;background:var(--panel);border-bottom:1px solid var(--line)}
+#library-changed:not([hidden])~.screen{display:none!important}
 #attachment-box,#batch-panel{margin-top:12px}
 #attachment-box h3{font-size:15px;margin:0;padding:12px 13px 0}
 #attach-tools,#attachment-list li{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
@@ -165,7 +189,8 @@ label{display:block;margin:10px 2px 4px}
 @media(max-width:360px){.bar,.actions{gap:3px}#book .bar button{padding-inline:4px}.screen{scrollbar-gutter:auto}#book .row,#book .item{gap:9px;padding-inline:12px}}
 `
 
-function panelMarkup(t) {
+function panelMarkup(t, libraryManaged) {
+  const duringStartup = libraryManaged ? ' inert' : ''
   const glyphs = {
     soul:'M12 3l2.75 6 6.5.7-4.8 4.5 1.3 6.7L12 17.5l-5.75 3.4 1.3-6.7-4.8-4.5L9.25 9Z',
     rules:'M12 3l8 3v5c0 4-3 8-8 10-5-2-8-6-8-10V6z M8.5 11.5l2.5 2.6L16 9',
@@ -187,9 +212,12 @@ function panelMarkup(t) {
     <button hidden id="dcancel">${t.cancel}</button><button hidden id="dsave">${t.save}</button>
 
   </div><progress hidden id="loading" aria-label="${t.loading}"></progress></header>
-  <p id="session-warning" role="status" hidden>${t.zh ? '请运行 agentbook open 打开或重新授权面板。' : 'Run agentbook open to open or reauthorize the panel.'}</p>
+  <div id="library-changed" hidden>
+    <p class="notice" role="alert">${t.libraryChanged}</p>
+    <button id="library-reload" type="button" class="primary">${t.libraryReload}</button>
+  </div>
   <div class="screen" id="browser"><div class="wrap">
-    <div id="search-box" class="fieldrow" role="search">
+    <div id="search-box" class="fieldrow" role="search"${duringStartup}>
       <input type="search" id="q" maxlength="120" aria-label="${t.keyword}" placeholder="${t.keyword}" autocomplete="off" enterkeyhint="search">
       <button class="primary" id="go">${t.search}</button>
     </div>
@@ -197,17 +225,33 @@ function panelMarkup(t) {
     <div id="home">
       <div class="stat"><span>${t.memories} · <b id="total">—</b></span><span id="planeCount"></span></div>
       <div class="err" id="sub" role="alert"></div><button id="retry" hidden>${t.retry}</button>
-      <nav class="group" aria-label="${t.plane}" id="ptable">${t.order.map(row).join('')}</nav>
-      <div class="group" id="credential">${row('vault')}</div>
+      <nav class="group" aria-label="${t.plane}" id="ptable"${duringStartup}>${t.order.map(row).join('')}</nav>
+      <div class="group" id="credential"${duringStartup}>${row('vault')}</div>
       <div class="group" id="tools">
-        <details id="new-memory"><summary>${t.saveMem}</summary><div class="inner">
+        <details id="new-memory"${duringStartup}><summary>${t.saveMem}</summary><div class="inner">
           <label for="wp">${t.plane}</label><select id="wp">${t.order.map(k => `<option value="${k}"${k === 'explicit' ? ' selected' : ''}>${t.planes[k]}</option>`).join('')}</select>
           <label for="wt">${t.titleField}</label><input id="wt" maxlength="160" autocomplete="off">
           <label for="wb">${t.bodyField}</label><textarea id="wb" autocomplete="off"></textarea>
           <label for="wr">${t.readWhen}</label><input id="wr" maxlength="200" autocomplete="off">
           <div class="err" id="werr" role="alert"></div><button class="primary" id="wsave">${t.save}</button>
         </div></details>
-        <details id="inject-panel"><summary>${t.injectTitle}</summary><div class="inner">
+        <details id="library-panel"${libraryManaged ? '' : ' hidden'}><summary>${t.library}</summary><div class="inner">
+          <form id="library-settings">
+            <label for="library-path">${t.libraryPath}</label>
+            <div class="fieldrow">
+              <input id="library-path" type="text" autocomplete="off" spellcheck="false" autocapitalize="off" required disabled>
+              <button id="library-browse" type="button" disabled>${t.libraryBrowse}</button>
+            </div>
+            <div class="actions">
+              <button id="library-save" type="submit" class="primary" disabled>${t.save}</button>
+              <button id="library-reset" type="button" disabled>${t.libraryReset}</button>
+              <button id="library-retry" type="button" hidden>${t.retry}</button>
+            </div>
+            <div id="library-error" class="err" role="alert"></div>
+            <div id="library-status" class="notice" role="status"></div>
+          </form>
+        </div></details>
+        <details id="inject-panel"${duringStartup}><summary>${t.injectTitle}</summary><div class="inner">
           <form id="snapshot-budget" novalidate hidden>
             <label for="snapshot-budget-input">${t.budget}</label>
             <input id="snapshot-budget-input" type="number" inputmode="numeric" step="1" required aria-describedby="snapshot-budget-range">
@@ -272,6 +316,20 @@ function panelMarkup(t) {
       </div>
     </section>
   </div></div>
+  <dialog id="folder-dialog" aria-labelledby="folder-title">
+    <h2 id="folder-title">${t.libraryBrowse}</h2>
+    <code id="folder-path"></code>
+    <div id="folder-roots"></div>
+    <button id="folder-up" type="button" disabled>${t.folderUp}</button>
+    <div id="folder-list" class="group"></div>
+    <div id="folder-status" class="hint" role="status"></div>
+    <div id="folder-error" class="err" role="alert"></div>
+    <button id="folder-retry" type="button" hidden>${t.folderRetry}</button>
+    <div class="actions">
+      <button id="folder-cancel" type="button">${t.cancel}</button>
+      <button id="folder-use" type="button" class="primary" disabled>${t.folderUse}</button>
+    </div>
+  </dialog>
 </main>`
 }
 
@@ -283,48 +341,25 @@ function vaultFormatProblem(purpose, body) {
   return ''
 }
 
-export function pageHtml(locale = 'zh-CN', scriptNonce = randomBytes(18).toString('base64')) {
-  const t = copy(locale)
+export function pageHtml(locale = 'zh-CN', scriptNonce = randomBytes(18).toString('base64'), libraryManaged = false) {
+  const t = { ...copy(locale), libraryManaged }
   return `<!doctype html><html lang="${t.zh ? 'zh-CN' : 'en'}"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>${t.title}</title><style nonce="${scriptNonce}">${standalonePalette}${panelStyles}</style></head>
-<body>${panelMarkup(t)}<script nonce="${scriptNonce}">(${bootstrap})(${runPanel},${JSON.stringify(t)},${vaultFormatProblem});</script></body></html>`
+<body>${panelMarkup(t, libraryManaged)}<script nonce="${scriptNonce}">(${bootstrap})(${runPanel},${JSON.stringify(t)},${vaultFormatProblem});</script></body></html>`
 }
 
 function bootstrap(run, labels, checkVault) {
-  const storageKey = 'aurorix.panel.session'
-  let bearer
-  try { bearer = sessionStorage.getItem(storageKey) } catch {}
-  const opening = new URLSearchParams(location.hash.slice(1)).get('open')
-  if (location.hash) history.replaceState(null, '', location.pathname + location.search)
-  function showClosed() {
-    try { sessionStorage.removeItem(storageKey) } catch {}
-    document.getElementById('session-warning').hidden = false
-  }
-  async function request(path, options = {}) {
+  function request(path, options = {}) {
     const headers = new Headers(options.headers)
-    headers.set('authorization', 'Bearer ' + bearer)
-    const response = await fetch(path, { ...options, headers, credentials: 'omit', cache: 'no-store' })
-    if (response.status === 401) showClosed()
-    return response
+    headers.set('x-aurorix-request', '1')
+    return fetch(path, { ...options, headers, credentials: 'omit', cache: 'no-store' })
   }
-  async function start() {
-    if (opening) {
-      const response = await fetch('/aurorix/api/session', {
-        method: 'POST', credentials: 'omit', cache: 'no-store', headers: { 'x-aurorix-ticket': opening },
-      })
-      if (!response.ok) return showClosed()
-      bearer = (await response.json()).token
-      try { sessionStorage.setItem(storageKey, bearer) } catch {}
-    }
-    if (typeof bearer !== 'string' || !/^[a-f0-9]{64}$/.test(bearer)) return showClosed()
-    run(document, labels, checkVault, request)
-  }
-  start().catch(showClosed)
+  run(document, labels, checkVault, request)
 }
 
 // 页面内容使用 textContent 或转义后渲染。
-function runPanel(root, T, checkVault, request) {
+function runPanel(root, T, checkVault, fetchPanel) {
   const $ = id => root.getElementById(id)
   const esc = v => String(v ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
   const hide = (id, hidden) => { $(id).hidden = hidden }
@@ -334,6 +369,7 @@ function runPanel(root, T, checkVault, request) {
   let view = 'home', activeRow, rowIndex, detail, editing = false, confirming = false, stale = false, busy = false
   let listEpoch = 0, detailEpoch = 0, stateEpoch = 0, injectionEpoch = 0
   let pageOffset = 0, query = '', vaultFilter = '', listLoading = false, rowNodes = []
+  let librarySettings, librarySaving = false, folderLocation, folderEpoch = 0, folderRequest
   const pageSize = 20
   const loading = active => hide('loading', !active)
   const totalText = n => T.zh ? `共 ${n} 条` : `${n} ${n === 1 ? 'record' : 'records'}`
@@ -347,9 +383,29 @@ function runPanel(root, T, checkVault, request) {
     controller.abort()
     detail = activeRow = null
   }
+  async function request(path, options = {}) {
+    const headers = new Headers(options.headers)
+    const version = librarySettings?.libraryVersion
+    if (T.libraryManaged && !version &&
+        !(path.startsWith('/api/library-settings?') && options.method === undefined)) throw new Error(T.libraryLoadError)
+    if (version) headers.set('x-aurorix-library', version)
+    const response = await fetchPanel(path, { ...options, headers })
+    if (response.status === 409) {
+      const problem = await response.clone().json().catch(() => null)
+      if (problem?.code === 'library_changed' && !signal.aborted) {
+        dispose()
+        if ($('folder-dialog').open) $('folder-dialog').close()
+        hide('library-changed', false)
+        loading(false)
+        focus('library-reload')
+      }
+    }
+    return response
+  }
+  $('library-reload').onclick = () => window.location.reload()
   async function api(name, body, suffix = '') {
     const opt = body === undefined ? {} : { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify(body) }
-    const r = await request('/aurorix/api/' + encodeURIComponent(name) + suffix, { ...opt, signal })
+    const r = await request('/api/' + encodeURIComponent(name) + suffix, { ...opt, signal })
     let data
     try { data = await r.json() } catch { throw new Error(r.ok ? T.invalid : 'HTTP ' + r.status) }
     if (!r.ok || data?.ok === false) throw Object.assign(new Error(data?.reason || 'HTTP ' + r.status), { code: data?.code })
@@ -420,7 +476,7 @@ function runPanel(root, T, checkVault, request) {
   $('back').onclick = back
   $('retry').onclick = overview
   $('book').addEventListener('keydown', e => {
-    if (e.isComposing || e.defaultPrevented) return
+    if (e.isComposing || e.defaultPrevented || $('folder-dialog').open) return
     if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); back() }
     if (editing && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') { e.preventDefault(); $('dsave').click() }
   })
@@ -545,6 +601,7 @@ function runPanel(root, T, checkVault, request) {
     if (hasDetail()) { $('dstatus').textContent = text; updateActions() }
     for (const id of ['back','vi','vp','vb','wt','wb','wr','wp','wsave','vsave','batch-action','batch-to','batch-ids','batch-title','batch-when','batch-text','batch-preview','batch-apply','batch-next','attach-input','attach-upload']) $(id).disabled = busy
     $('batch-target').disabled = busy || view === 'search'
+    syncLibraryControls()
   }
   function show() {
     const vault = detail.kind === 'vault'
@@ -850,7 +907,7 @@ function runPanel(root, T, checkVault, request) {
   async function downloadAttachment(id, name) {
     if (busy) return
     try {
-      const response = await request('/aurorix/api/attachment-download', {
+      const response = await request('/api/attachment-download', {
         method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify({id,file:name}), signal,
       })
       if (!response.ok) throw new Error((await response.json()).reason || 'HTTP ' + response.status)
@@ -876,7 +933,7 @@ function runPanel(root, T, checkVault, request) {
       if (name) await api('attachment-remove', {id,file:name})
       else {
         const args = new URLSearchParams({id, name:source.name})
-        const response = await request('/aurorix/api/attachment-upload?' + args, {
+        const response = await request('/api/attachment-upload?' + args, {
           method:'POST', headers:{'content-type':'application/octet-stream'}, body:source, signal,
         })
         if (!response.ok) throw new Error((await response.json()).reason || 'HTTP ' + response.status)
@@ -895,6 +952,167 @@ function runPanel(root, T, checkVault, request) {
   const suffix = '?lang=' + locale
   const formatNumber = new Intl.NumberFormat(locale)
   let budgetSettings, budgetSaving = false
+
+  function syncLibraryControls() {
+    const disabled = busy || librarySaving || !librarySettings
+    for (const id of ['library-path', 'library-browse', 'library-save']) $(id).disabled = disabled
+    $('library-reset').disabled = disabled || librarySettings.path === librarySettings.defaultPath
+  }
+
+  function renderLibrarySettings(settings) {
+    if (typeof settings.path !== 'string' || typeof settings.defaultPath !== 'string' ||
+        typeof settings.libraryVersion !== 'string' || !settings.libraryVersion) throw new Error(T.invalid)
+    librarySettings = settings
+    const input = $('library-path')
+    input.value = settings.path
+    input.defaultValue = settings.defaultPath
+    input.removeAttribute('aria-invalid')
+    syncLibraryControls()
+  }
+
+  async function loadLibrarySettings() {
+    hide('library-retry', true)
+    $('library-error').textContent = ''
+    $('library-status').textContent = T.loading
+    try {
+      renderLibrarySettings(await api('library-settings', undefined, suffix))
+    } catch {
+      $('library-error').textContent = T.libraryLoadError
+      hide('library-retry', false)
+      $('library-panel').open = true
+      return
+    } finally {
+      $('library-status').textContent = ''
+    }
+    for (const id of ['search-box','ptable','credential','new-memory','inject-panel']) $(id).inert = false
+    await overview()
+  }
+
+  async function saveLibrarySettings(reset) {
+    if (busy || librarySaving || !librarySettings) return
+    const input = $('library-path')
+    const path = reset ? null : input.value
+    $('library-error').textContent = ''
+    $('library-status').textContent = ''
+    if (!reset && !path.trim()) {
+      $('library-error').textContent = T.libraryEnter
+      input.setAttribute('aria-invalid', 'true')
+      focus('library-path')
+      return
+    }
+    if (!reset && path === librarySettings.path) return
+    const drafts = ['wt', 'wb', 'wr']
+    if (drafts.some(id => $(id).value) && !window.confirm(T.discard)) return
+    librarySaving = true
+    setBusy(true)
+    $('library-status').textContent = T.saving
+    try {
+      renderLibrarySettings(await api('library-settings', { path }, suffix))
+      for (const id of [...drafts, 'q', 'vq']) $(id).value = ''
+      $('new-memory').open = false
+      $('werr').textContent = ''
+      $('inject-panel').open = false
+      ++injectionEpoch
+      clearPreview()
+      for (const id of ['vlist', 'results', 'search-pages', 'vault-pages']) $(id).replaceChildren()
+      query = vaultFilter = ''
+      navigate('home')
+      renderCounts({ vaultCount: '—' })
+      $('sub').textContent = ''
+      hide('retry', true)
+      await overview()
+      $('library-status').textContent = reset ? T.libraryDefault : T.librarySaved
+    } catch (error) {
+      $('library-status').textContent = ''
+      $('library-error').textContent = error.message
+      input.setAttribute('aria-invalid', 'true')
+    } finally {
+      librarySaving = false
+      setBusy(false)
+      focus('library-path')
+    }
+  }
+
+  function folderButton({ name, path }, item = false) {
+    const button = root.createElement('button')
+    button.type = 'button'
+    button.textContent = !item && Object.hasOwn(T.folderPlaces, name) ? T.folderPlaces[name] : name
+    if (item) button.className = 'item'
+    button.onclick = () => readFolders(path)
+    return button
+  }
+
+  async function readFolders(path) {
+    const epoch = ++folderEpoch
+    const folderDialog = $('folder-dialog')
+    folderRequest = path
+    folderLocation = undefined
+    $('folder-use').disabled = true
+    $('folder-up').disabled = true
+    hide('folder-retry', true)
+    $('folder-error').textContent = ''
+    $('folder-status').textContent = T.loading
+    $('folder-path').textContent = path ?? ''
+    $('folder-list').replaceChildren()
+    try {
+      const result = await api('library-folders', path === undefined ? {} : { path }, suffix)
+      if (epoch !== folderEpoch || !folderDialog.open) return
+      if (typeof result.path !== 'string' || !Array.isArray(result.folders) || !Array.isArray(result.roots)) {
+        throw new Error(T.invalid)
+      }
+      folderLocation = result
+      $('folder-path').textContent = result.path
+      $('folder-list').replaceChildren(...result.folders.map(folder => folderButton(folder, true)))
+      $('folder-roots').replaceChildren(...result.roots.map(folder => folderButton(folder)))
+      $('folder-status').textContent = result.folders.length ? '' : T.folderEmpty
+      $('folder-up').disabled = !result.parent
+      $('folder-use').disabled = false
+      const first = $('folder-list').firstElementChild
+      if (first) first.focus({ preventScroll: true })
+      else focus('folder-use')
+    } catch (error) {
+      if (epoch !== folderEpoch || !folderDialog.open) return
+      $('folder-status').textContent = ''
+      $('folder-error').textContent = error.message
+      hide('folder-retry', false)
+      focus('folder-retry')
+    }
+  }
+
+  $('library-settings').addEventListener('submit', event => {
+    event.preventDefault()
+    void saveLibrarySettings(false)
+  })
+  $('library-reset').onclick = () => saveLibrarySettings(true)
+  $('library-retry').onclick = loadLibrarySettings
+  $('library-path').addEventListener('input', () => {
+    $('library-path').removeAttribute('aria-invalid')
+    $('library-error').textContent = ''
+    $('library-status').textContent = ''
+  })
+  $('library-browse').onclick = () => {
+    if (busy || !librarySettings) return
+    const dialog = $('folder-dialog')
+    $('folder-roots').replaceChildren()
+    dialog.showModal()
+    void readFolders()
+  }
+  $('folder-up').onclick = () => {
+    if (folderLocation?.parent) void readFolders(folderLocation.parent)
+  }
+  $('folder-retry').onclick = () => readFolders(folderRequest)
+  $('folder-cancel').onclick = () => $('folder-dialog').close()
+  $('folder-dialog').addEventListener('close', () => {
+    ++folderEpoch
+    if (!signal.aborted) focus('library-browse')
+  })
+  $('folder-use').onclick = () => {
+    if (!folderLocation) return
+    const input = $('library-path')
+    input.value = folderLocation.path
+    input.dispatchEvent(new Event('input'))
+    $('folder-dialog').close()
+  }
 
   function renderBudget(settings) {
     budgetSettings = settings
@@ -1019,7 +1237,8 @@ function runPanel(root, T, checkVault, request) {
     void loadBudget()
   }
   $('inject-detail').onclick = () => refreshPreview({ showText: true })
-  overview()
+  if (T.libraryManaged) void loadLibrarySettings()
+  else void overview()
   return { back, dispose }
 }
 
@@ -1028,7 +1247,7 @@ const MAX_REQUEST_BYTES = 4 * 1024 * 1024
 // 单次请求的正文上限：只挡误操作和跨站灌包，不挡正常长记录（库里最长记录约 7300 字）。
 const MAX_MEMORY_BODY_CHARS = 200_000
 const MAX_VAULT_BODY_BYTES = 512 * 1024
-const PREFIX = '/aurorix'
+const API_PREFIX = '/api/'
 
 // 旧版 12 位标识可能以短横线开头。普通记忆只传 --id=值，保险箱仍禁用选项式标识。
 function validMemoryId(id) {
@@ -1140,23 +1359,18 @@ function readJsonBody(req) {
 
 /**
  * 独立构造路由 handler，供真实请求形态的测试复用。
- * 新宿主由 WebServer 做 Host/Origin/会话准入并传入 Peer；旧宿主由 Connection 校验。
+ * WebServer 验证回环地址、Host 和请求来源。
  */
-export function createWebHandler({ backend, injectInfo, snapshotBudget }) {
+export function createWebHandler({ backend: defaultBackend, backendForRequest, injectInfo, snapshotBudget, library }) {
   return async (req, res, access) => {
     const url = new URL(req.url ?? '/', 'http://dsh.invalid')
     const path = url.pathname
-    const isPublic = req.method === 'GET' && (path === PREFIX || path === `${PREFIX}/`)
-    if (!isPublic && !access?.sessionKey) { sendJson(res, 401, { ok: false }); return }
+    const isPublic = req.method === 'GET' && path === '/'
+    if (!isPublic && !access?.batchScope) { sendJson(res, 403, { ok: false }); return }
     const lang = url.searchParams.get('lang') === 'en' ? 'en' : 'zh-CN'
     const cspNonce = randomBytes(18).toString('base64')
     const csp = `default-src 'none'; script-src 'nonce-${cspNonce}'; style-src 'nonce-${cspNonce}'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`
-    if (path === PREFIX) {
-      res.writeHead(308, { location: `${PREFIX}/`, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' })
-      res.end()
-      return
-    }
-    if (path === `${PREFIX}/`) {
+    if (isPublic) {
       res.writeHead(200, {
         'content-type': 'text/html; charset=utf-8',
         'cache-control': 'no-store',
@@ -1165,17 +1379,41 @@ export function createWebHandler({ backend, injectInfo, snapshotBudget }) {
         'x-frame-options': 'DENY',
         'content-security-policy': csp,
       })
-      res.end(pageHtml(lang, cspNonce))
+      res.end(pageHtml(lang, cspNonce, Boolean(library)))
       return
     }
-    if (!path.startsWith(`${PREFIX}/api/`)) {
+    if (!path.startsWith(API_PREFIX)) {
       sendJson(res, 404, { ok: false, reason: 'not found' })
       return
     }
 
-    const action = path.slice(`${PREFIX}/api/`.length)
+    const action = path.slice(API_PREFIX.length)
     const ok = (value) => sendJson(res, 200, value)
     try {
+      const isSettings = action === 'library-settings'
+      const isPicker = action === 'library-folders'
+      const selected = library ? await library.read() : undefined
+      const version = req.headers['x-aurorix-library']
+      if (selected && !(isSettings && req.method === 'GET') && version !== undefined && version !== selected.libraryVersion) {
+        sendJson(res, 409, { ok: false, code: 'library_changed', reason: 'The active library changed.' })
+        return
+      }
+      if (isSettings || isPicker) {
+        if (!library) { sendJson(res, 404, { ok: false }); return }
+        if (isSettings && req.method === 'GET') { ok({ ok: true, ...selected }); return }
+        if (req.method !== 'POST') { sendJson(res, 405, { ok: false }); return }
+        const parsed = await readJsonBody(req)
+        if (!parsed.ok) { sendJson(res, parsed.status, { ok: false, reason: parsed.reason }); return }
+        const { path: input } = parsed.value
+        if (Object.keys(parsed.value).some(key => key !== 'path') ||
+          !(typeof input === 'string' && input.length > 0 || (isSettings ? input === null : input === undefined))) {
+          sendJson(res, 400, { ok: false, code: 'invalid_path' }); return
+        }
+        const choice = isSettings ? await library.write(input, version) : await library.folders(input)
+        ok({ ok: true, ...choice })
+        return
+      }
+      const backend = backendForRequest ? await backendForRequest(selected) : defaultBackend
       if (action === 'snapshot-budget' && (req.method === 'GET' || req.method === 'POST')) {
         const copyForLanguage = copy(lang)
         const get = typeof snapshotBudget?.read === 'function'
@@ -1214,7 +1452,7 @@ export function createWebHandler({ backend, injectInfo, snapshotBudget }) {
         return
       }
       if ((action === 'injection' || action === 'injection-text') && req.method === 'GET') {
-        const info = await injectInfo?.({ force: url.searchParams.get('refresh') === '1' })
+        const info = await injectInfo?.({ force: url.searchParams.get('refresh') === '1', selected })
         const failed = info?.enabled === true && Boolean(info.error)
         const hasText = info?.enabled === true && !failed && typeof info.text === 'string' && info.text !== ''
         const bytes = hasText ? Buffer.byteLength(info.text, 'utf8') : 0
@@ -1317,7 +1555,7 @@ export function createWebHandler({ backend, injectInfo, snapshotBudget }) {
         if (body.apply === true && (typeof body.plan !== 'string' || Object.keys(body).some(key => !['action','apply','plan'].includes(key)))) {
           sendJson(res, 400, { ok: false, reason: 'Preview the batch before applying it.' }); return
         }
-        try { ok({ ok: true, result: await runBatch(backend, body, access.sessionKey, { signal: access.signal }) }) }
+        try { ok({ ok: true, result: await runBatch(backend, body, access.batchScope + ':' + (selected?.libraryVersion ?? 'default'), { signal: access.signal }) }) }
         catch (error) { sendJson(res, 400, { ok: false, reason: String(error.message).slice(0, 300) }) }
         return
       }
@@ -1493,6 +1731,10 @@ export function createWebHandler({ backend, injectInfo, snapshotBudget }) {
       if (res.destroyed) return
       if (res.headersSent) { res.destroy(); return }
       const expected = {invalid:400,not_found:404,conflict:409,unsupported:503,unknown:500}
+      if ((action === 'library-settings' || action === 'library-folders') && err?.code) {
+        const status = { invalid_path:400, invalid_library:400, unwritable_path:400, settings_locked:503, library_changed:409 }[err.code]
+        if (status) { sendJson(res, status, { ok: false, code: err.code }); return }
+      }
       if (action.startsWith('attachment-') && Object.hasOwn(expected, err?.code)) {
         sendJson(res, expected[err.code], { ok: false, code: err.code, reason: err.message }); return
       }

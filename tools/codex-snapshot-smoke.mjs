@@ -218,14 +218,8 @@ try {
   assert.equal(compacted[0].data.put.explicit[0][2], 'SYNTHETIC-SURVIVOR')
   assert.equal(compacted[0].data.put.soul, undefined)
   panel = await startApplicationPanel({ paths, port: 0 })
-  const ticket = new URLSearchParams(new URL(panel.issueOpenUrl()).hash.slice(1)).get('open')
-  const session = await fetch(panel.origin + '/aurorix/api/session', {
-    method: 'POST', headers: { origin: panel.origin, 'x-aurorix-ticket': ticket },
-  })
-  assert.equal(session.status, 200)
-  const { token } = await session.json()
-  const address = panel.origin + '/aurorix/api/snapshot-budget'
-  const headers = { authorization: `Bearer ${token}` }
+  const address = panel.origin + '/api/snapshot-budget'
+  const headers = { 'x-aurorix-request': '1' }
   async function budget(maxContextBytes) {
     const options = maxContextBytes === undefined ? { headers } : {
       headers: { ...headers, origin: panel.origin, 'content-type': 'application/json' },

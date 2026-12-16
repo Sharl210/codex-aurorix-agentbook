@@ -78,6 +78,7 @@ async function inventory() {
   )
   let tools
   let hooks
+  let detail
   try {
     send('initialize', 1, {
       clientInfo: { name: 'aurorix-ci', version: '1.0.0' },
@@ -90,6 +91,7 @@ async function inventory() {
         send('initialized', undefined, {})
         send('mcpServerStatus/list', 2, { limit: 50, detail: 'full' })
         send('hooks/list', 3, { cwds: [temporaryDir] })
+        send('plugin/read', 4, { pluginName: manifest.name, marketplacePath: join(env.AURORIX_DATA_DIR, 'program/.agents/plugins/marketplace.json') })
       }
       if (message.id === 2) {
         assert.ok(message.result?.data, JSON.stringify(message.error))
@@ -99,7 +101,11 @@ async function inventory() {
         assert.ok(message.result?.data, JSON.stringify(message.error))
         hooks = message.result.data.flatMap(entry => entry.hooks)
       }
-      if (tools && hooks) return { tools, hooks }
+      if (message.id === 4) {
+        assert.ok(message.result?.plugin, JSON.stringify(message.error))
+        detail = message.result.plugin
+      }
+      if (tools && hooks && detail) return { tools, hooks, detail }
     }
     throw new Error('Codex app-server closed before it returned inventory')
   } finally {
@@ -130,7 +136,10 @@ try {
   assert.equal(plugin?.version, manifest.version, 'Installed plugin version must match the bundle')
   assert.equal(plugin?.enabled, true, 'Installed plugin must be enabled')
 
-  const { tools, hooks } = await inventory()
+  const { tools, hooks, detail } = await inventory()
+  assert.equal(detail.description, 'http://127.0.0.1:5210')
+  assert.equal(detail.summary.interface?.websiteUrl, 'http://127.0.0.1:5210')
+  assert.equal(detail.summary.interface?.shortDescription, 'http://127.0.0.1:5210')
   const found = tools.filter(server => Object.values(server.tools ?? {}).some(tool => tool.name?.startsWith('aurorix_')))
   assert.equal(found.length, 1, 'Codex must discover exactly one Aurorix MCP server')
   const definitions = Object.fromEntries(Object.values(found[0].tools).map(tool => [tool.name, tool]))

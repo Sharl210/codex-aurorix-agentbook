@@ -3,7 +3,7 @@ import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
-import { backendFor, readSettings, runtimePaths, snapshotFingerprint, snapshotFor,
+import { activeRuntimePaths, backendFor, readSettings, runtimePaths, snapshotFingerprint, snapshotFor,
   SNAPSHOT_PREAMBLE as instructions, SNAPSHOT_PREAMBLE_BYTES as reservedBytes } from './runtime.mjs'
 import { hookMemoryFrame, isHookMemoryState, projectMemory } from './memory-context.js'
 
@@ -17,6 +17,7 @@ export async function hookResult(event, paths = runtimePaths()) {
     typeof event.session_id !== 'string' || !event.session_id || event.session_id.length > 200) return {}
   const settings = await readSettings(paths)
   if (!settings.injectSnapshot) return {}
+  paths = await activeRuntimePaths(paths)
 
   const folder = join(paths.cacheDir, 'hook-frames')
   const key = createHash('sha256').update(event.session_id).digest('hex')
@@ -49,7 +50,8 @@ export async function hookResult(event, paths = runtimePaths()) {
   // Replace an older baseline on failure, and rebase again when reads resume.
   // Withhold the fingerprint on errors so the next prompt retries the read.
   if (snapshot.error && previous?.version === unavailable.revision) return {}
-  const baseline = snapshot.error || previous?.version === unavailable.revision ? undefined : previous
+  const baseline = snapshot.error || previous?.version === unavailable.revision ||
+    saved?.libraryVersion !== paths.libraryVersion ? undefined : previous
   const { frame, state } = hookMemoryFrame(snapshot.error ? unavailable : snapshot.projection, baseline)
   const additionalContext = frame ? instructions + frame : ''
   if (Buffer.byteLength(additionalContext) > settings.maxContextBytes) {
@@ -59,7 +61,7 @@ export async function hookResult(event, paths = runtimePaths()) {
   await mkdir(folder, { mode: 0o700, recursive: true })
   const temp = checkpoint + '.' + randomUUID()
   try {
-    await writeFile(temp, JSON.stringify({ ...state, fingerprint: snapshot.fingerprint }), { flag: 'wx', mode: 0o600 })
+    await writeFile(temp, JSON.stringify({ ...state, fingerprint: snapshot.fingerprint, libraryVersion: paths.libraryVersion }), { flag: 'wx', mode: 0o600 })
     await rename(temp, checkpoint)
   } finally {
     await rm(temp, { force: true })

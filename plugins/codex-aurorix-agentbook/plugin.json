@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "codex-aurorix-agentbook",
-  "version": "1.2.1",
-  "description": "在 Codex 中主动保存、召回和管理 Aurorix 本地记忆。",
+  "version": "1.3.0",
+  "description": "http://127.0.0.1:5210",
   "license": "MIT",
   "keywords": [
     "aurorix",
@@ -14,7 +14,9 @@
     "com.openai": {
       "interface": {
         "displayName": "Aurorix 记忆库",
-        "shortDescription": "六层本地记忆库",
+        "shortDescription": "http://127.0.0.1:5210",
+        "longDescription": "http://127.0.0.1:5210",
+        "websiteURL": "http://127.0.0.1:5210",
         "category": "Productivity"
       },
       "hooks": "./hooks/hooks.json"

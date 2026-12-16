@@ -1,8 +1,9 @@
 import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import { createHash } from 'node:crypto'
-import { mkdir, readFile } from 'node:fs/promises'
+import { mkdir } from 'node:fs/promises'
 import { createBackend } from './abook.js'
+import { getLibrarySettings, readSettingsFile } from './library-settings.mjs'
 import { buildSnapshot, librarySignature } from './snapshot.js'
 import { createThemeClient } from './theme.js'
 
@@ -41,27 +42,36 @@ export function runtimePaths(env = process.env) {
     cacheDir: join(dataDir, 'runtime-cache'),
     configFile: join(dataDir, 'settings.json'),
     bookRoot: join(dataDir, 'book'),
+    defaultBookRoot: join(dataDir, 'book'),
   }
 }
 
-export function backendFor(paths = runtimePaths()) {
-  return createBackend({
+export async function activeRuntimePaths(paths = runtimePaths(), library = undefined) {
+  const selected = library ?? await getLibrarySettings(paths)
+  return { ...paths, bookRoot: selected.path, libraryVersion: selected.libraryVersion,
+    requireExistingLibrary: selected.path !== selected.defaultPath }
+}
+
+const backends = new Map()
+export function backendFor(paths = runtimePaths(), { fresh = false } = {}) {
+  const key = JSON.stringify([paths.bookRoot, paths.cacheDir, paths.requireExistingLibrary === true])
+  let backend = fresh ? undefined : backends.get(key)
+  if (backend) return backend
+  backend = createBackend({
     root: paths.bookRoot,
     home: paths.cacheDir,
     version: BACKEND_VERSION,
     pinned: true,
+    requireExistingLibrary: paths.requireExistingLibrary,
   })
+  if (fresh) return backend
+  backends.set(key, backend)
+  if (backends.size > 8) backends.delete(backends.keys().next().value)
+  return backend
 }
 
 export async function readSettings(paths) {
-  let data
-  try {
-    data = JSON.parse(await readFile(paths.configFile, 'utf8'))
-  } catch (error) {
-    if (error.code !== 'ENOENT') throw error
-    data = {}
-  }
-  if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('Aurorix 设置文件必须是 JSON 对象')
+  const data = await readSettingsFile(paths)
   const budget = snapshotBudget(data.maxContextBytes)
   checkSnapshotBudget(budget.maxContextBytes)
   const attachmentRoots = data.attachmentRoots ?? []
@@ -81,7 +91,7 @@ const snapshots = new WeakMap()
 
 export function snapshotFingerprint(paths, settings, reservedBytes = 0) {
   return createHash('sha256')
-    .update(JSON.stringify([librarySignature(paths.bookRoot), settings.includeIndex, settings.maxContextBytes - reservedBytes]))
+    .update(JSON.stringify([paths.bookRoot, paths.libraryVersion ?? 'default', librarySignature(paths.bookRoot), settings.includeIndex, settings.maxContextBytes - reservedBytes]))
     .digest('hex')
 }
 

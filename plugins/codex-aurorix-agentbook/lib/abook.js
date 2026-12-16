@@ -21,6 +21,7 @@ function serializeMessage(root, sourceKey, operation) {
   return serializeOperation(messageOperations, `${root}\0${sourceKey}`, operation)
 }
 import { existsSync } from 'node:fs'
+import { lstat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { ensureBackend, ensureLibrary } from './backend.js'
 import { join } from 'node:path'
@@ -193,6 +194,14 @@ export function createBackend(options = {}) {
   // 库骨架只检查一次：装了插件但本机没有库时，这里把它建出来。
   let libReady
   function ensureLib() {
+    if (options.requireExistingLibrary === true) {
+      const marker = join(root, 'abook.memory.layout.v1')
+      return lstat(marker).then(metadata => {
+        if (!metadata.isFile()) throw new Error()
+      }).catch(() => {
+        throw Object.assign(new Error('当前记忆库目录不可用。请检查磁盘或重新选择目录。'), { code: 'library_unavailable' })
+      })
+    }
     if (libReady === undefined) {
       if (options.pinned === true) {
         libReady = ensureBin().then(async binary => {

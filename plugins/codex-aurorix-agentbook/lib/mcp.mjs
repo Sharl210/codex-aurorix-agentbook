@@ -5,7 +5,8 @@ import { isAbsolute, relative, sep } from 'node:path'
 import { realpath } from 'node:fs/promises'
 import { realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { backendFor, readSettings, runtimePaths, snapshotFor } from './runtime.mjs'
+import { activeRuntimePaths, backendFor, readSettings, runtimePaths, snapshotFor } from './runtime.mjs'
+import { PANEL_PORT, ownPanelWhileConnected } from './lifecycle.mjs'
 import { PLANES } from './abook.js'
 import { packageVersion } from './backend.js'
 import { BATCH_PARAMETERS, runBatch } from './batch.js'
@@ -213,14 +214,51 @@ function validate(schema, value, field) {
   }
 }
 
-export async function runMcp({ input = process.stdin, output = process.stdout, paths = runtimePaths() } = {}) {
-  const context = { paths, backend: backendFor(paths), session: randomUUID() }
+export async function runMcp({
+  input = process.stdin, output = process.stdout, paths = runtimePaths(), panelPort = null, signal,
+} = {}) {
+  const session = randomUUID()
+  const lifecycle = new AbortController()
+  const reader = createInterface({ input, crlfDelay: Infinity })
+  let panelTask
+  const disconnect = () => {
+    lifecycle.abort()
+    reader.close()
+  }
+  reader.once('close', disconnect)
+  signal?.addEventListener('abort', disconnect, { once: true })
+  output.once('error', disconnect)
+  if (signal?.aborted) disconnect()
+  try {
+    await runProtocol(reader, output, paths, session, lifecycle.signal, () => {
+      if (panelPort !== null && !panelTask) {
+        panelTask = ownPanelWhileConnected({
+          paths, port: panelPort, signal: lifecycle.signal,
+          reportError: error => console.error('[Aurorix] 网页面板启动失败：' + (error.code || error.message)),
+        })
+      }
+    })
+  } finally {
+    disconnect()
+    signal?.removeEventListener('abort', disconnect)
+    output.removeListener('error', disconnect)
+    await panelTask
+  }
+}
+
+async function runProtocol(reader, output, paths, session, signal, startPanel) {
   let initialized = false
   let ready = false
   const send = async value => {
-    if (!output.write(JSON.stringify({ jsonrpc: '2.0', ...value }) + '\n')) await once(output, 'drain')
+    if (signal.aborted) return
+    if (!output.write(JSON.stringify({ jsonrpc: '2.0', ...value }) + '\n')) {
+      await once(output, 'drain', { signal }).catch(error => {
+        if (!signal.aborted) throw error
+      })
+    }
   }
-  for await (const line of createInterface({ input, crlfDelay: Infinity })) {
+  for await (const line of reader) {
+    if (signal.aborted) break
     if (Buffer.byteLength(line) > 1024 * 1024) {
       await send({ id: null, error: { code: -32600, message: 'Message too large' } })
       continue
@@ -241,6 +279,7 @@ export async function runMcp({ input = process.stdin, output = process.stdout, p
     const { id, method, params = {} } = request
     if (method === 'initialize') {
       initialized = true
+      startPanel()
       await send({ id, result: {
         protocolVersion: protocolVersions.has(params?.protocolVersion) ? params.protocolVersion : '2025-11-25',
         serverInfo: { name: 'codex-aurorix-agentbook', version: packageVersion() },
@@ -273,6 +312,10 @@ export async function runMcp({ input = process.stdin, output = process.stdout, p
         const tool = operations[params.name]
         const args = params.arguments ?? {}
         validate(tool.definition.inputSchema, args, 'arguments')
+        const active = await activeRuntimePaths(paths)
+        const context = {
+          paths: active, backend: backendFor(active), session: session + ':' + active.libraryVersion,
+        }
         const value = await tool.execute(args, context)
         if (tool.returnsMcpResult) {
           await send({ id, result: value })
@@ -299,8 +342,18 @@ const isEntrypoint = () => {
   }
 }
 if (isEntrypoint()) {
-  runMcp().catch(() => {
+  const exit = new AbortController()
+  const handlers = new Map()
+  const signals = process.platform === 'win32' ? ['SIGINT', 'SIGTERM', 'SIGBREAK'] : ['SIGHUP', 'SIGINT', 'SIGTERM']
+  for (const name of signals) {
+    const handler = () => { exit.abort(); process.stdin.pause() }
+    handlers.set(name, handler)
+    process.once(name, handler)
+  }
+  runMcp({ panelPort: PANEL_PORT, signal: exit.signal }).catch(() => {
     process.stderr.write('Aurorix MCP 退出，请运行 agentbook doctor 检查配置。\n')
     process.exitCode = 1
+  }).finally(() => {
+    for (const [name, handler] of handlers) process.removeListener(name, handler)
   })
 }

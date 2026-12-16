@@ -1,33 +1,8 @@
-import { createHash, randomBytes } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import { createWebHandler } from './web.js'
 
 const LOOPBACK = '127.0.0.1'
-const PREFIX = '/aurorix'
-const ticketLifetime = 2 * 60_000
-const sessionLifetime = 8 * 60 * 60_000
-const secretPattern = /^[a-f0-9]{64}$/
-
-function issue(store, lifetime, limit) {
-  const now = Date.now()
-  for (const [key, time] of store) {
-    if (time <= now || store.size >= limit) store.delete(key)
-  }
-  const token = randomBytes(32).toString('hex')
-  store.set(hash(token), now + lifetime)
-  return token
-}
-
-const hash = token => createHash('sha256').update(token).digest('hex')
-
-function lookup(store, token, consume = false) {
-  if (typeof token !== 'string' || !secretPattern.test(token)) return
-  const key = hash(token)
-  const time = store.get(key)
-  if (time === undefined) return
-  if (consume || time <= Date.now()) store.delete(key)
-  if (time > Date.now()) return key
-}
 
 function reply(response, status, data) {
   response.writeHead(status, {
@@ -37,13 +12,12 @@ function reply(response, status, data) {
   response.end(JSON.stringify(data))
 }
 
-export async function startWebPanel({ backend, injectInfo, snapshotBudget, port = 5210 } = {}) {
-  if (!backend) throw new TypeError('A web panel backend is required')
+export async function startWebPanel({ backend, backendForRequest, injectInfo, snapshotBudget, library, port = 5210 } = {}) {
+  if (!backend && !backendForRequest) throw new TypeError('A web panel backend is required')
   let origin
   let closing
-  const tickets = new Map()
-  const sessions = new Map()
-  const panel = createWebHandler({ backend, injectInfo, snapshotBudget })
+  const batchScope = randomUUID()
+  const panel = createWebHandler({ backend, backendForRequest, injectInfo, snapshotBudget, library })
   const sockets = new Set()
   const server = createServer({
     headersTimeout: 8_000,
@@ -65,37 +39,27 @@ export async function startWebPanel({ backend, injectInfo, snapshotBudget, port 
       const requestUrl = new URL(req.url, origin)
       if (requestUrl.origin !== origin) return reply(res, 400, { ok: false, reason: 'Invalid request target.' })
       const path = requestUrl.pathname
-      const isPage = path === PREFIX || path === PREFIX + '/' || path === '/'
+      const isPage = path === '/'
       if (req.headers.origin !== undefined && req.headers.origin !== origin)
         return reply(res, 403, { ok: false, reason: 'Invalid request origin.' })
       if (!isPage && req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin')
         return reply(res, 403, { ok: false, reason: 'Invalid request origin.' })
-      if (path === '/') {
-        if (req.method !== 'GET') return reply(res, 405, { ok: false })
-        res.writeHead(308, { location: PREFIX + '/' })
-        return res.end()
-      }
       if (isPage) {
         if (req.method !== 'GET') return reply(res, 405, { ok: false })
         return await panel(req, res)
       }
-      if (!path.startsWith(PREFIX + '/api/'))
+      if (!path.startsWith('/api/'))
         return reply(res, 404, { ok: false, reason: 'Not found.' })
+      if (req.method !== 'GET' && req.method !== 'POST') return reply(res, 405, { ok: false })
+      // A non-secret header prevents cross-origin browser requests from using
+      // an HTML form, image or no-CORS fetch to call the local API.
+      if (req.headers['x-aurorix-request'] !== '1')
+        return reply(res, 403, { ok: false, reason: 'Same-origin API request required.' })
       if (req.method === 'POST' && req.headers.origin !== origin)
         return reply(res, 403, { ok: false, reason: 'Same-origin POST required.' })
-      if (path === PREFIX + '/api/session') {
-        if (req.method !== 'POST') return reply(res, 405, { ok: false })
-        if (!lookup(tickets, req.headers['x-aurorix-ticket'], true))
-          return reply(res, 401, { ok: false, reason: 'Open the panel again using agentbook open.' })
-        return reply(res, 200, { ok: true, token: issue(sessions, sessionLifetime, 64) })
-      }
-      const token = req.headers.authorization?.match(/^Bearer ([a-f0-9]{64})$/)?.[1]
-      const sessionKey = lookup(sessions, token)
-      if (!sessionKey)
-        return reply(res, 401, { ok: false, reason: 'Open the panel again using agentbook open.' })
       const abort = new AbortController()
       res.once('close', () => { if (!res.writableFinished) abort.abort() })
-      return await panel(req, res, { sessionKey, signal: abort.signal })
+      return await panel(req, res, { batchScope, signal: abort.signal })
     } catch {
       if (res.destroyed) return
       if (res.headersSent) res.destroy()
@@ -119,14 +83,9 @@ export async function startWebPanel({ backend, injectInfo, snapshotBudget, port 
   return {
     origin,
     server,
-    issueOpenUrl() {
-      if (closing) throw new Error('Panel is closing')
-      return origin + PREFIX + '/#open=' + issue(tickets, ticketLifetime, 64)
-    },
+    url: origin,
     close() {
       if (!closing) {
-        tickets.clear()
-        sessions.clear()
         closing = new Promise((resolve) => {
           const timer = setTimeout(() => { for (const socket of sockets) socket.destroy() }, 2_000)
           timer.unref()

@@ -5,16 +5,15 @@ import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { backendFor, runtimePaths } from '../lib/runtime.mjs'
+import { activeRuntimePaths, backendFor, runtimePaths } from '../lib/runtime.mjs'
 import { panelControl, startApplicationPanel } from '../lib/lifecycle.mjs'
-import { cliTools, inspectInstall, install, rollback, setSnapshot, setSnapshotIndex, uninstall } from '../lib/lifecycle-install.mjs'
+import { cliTools, inspectInstall, install, restoreHostInstallation, rollback, setSnapshot, setSnapshotIndex, uninstall } from '../lib/lifecycle-install.mjs'
 import { exportBook, importBook } from '../lib/transfer.mjs'
 import { operations } from '../lib/mcp.mjs'
 
 const usage = `Aurorix 记忆库
-  install [--mcp-fallback] [--no-host-patch]
-  update [--mcp-fallback] [--no-host-patch]
-  rollback | uninstall | doctor [--check-backend]
+  install [--mcp-fallback] | update [--mcp-fallback]
+  restore-host | rollback | uninstall | doctor [--check-backend]
   run [-- <Codex 参数>] | attach <本地 Codex 客户端 PID> | open
   status | snapshot on|off | snapshot index on|off
   remember <正文> | recall <关键词>
@@ -158,7 +157,7 @@ async function attach(paths, rawPid) {
 }
 
 async function browserArgs(url) {
-  if (!/^http:\/\/127\.0\.0\.1:5210\/aurorix\/#open=[a-f0-9]{64}$/.test(url)) {
+  if (url !== 'http://127.0.0.1:5210') {
     throw new Error('本地面板入口无效')
   }
   if (process.platform === 'win32') {
@@ -198,7 +197,7 @@ async function main(argv) {
   if (command === 'help' || command === '--help') return console.log(usage)
   if (command === 'install' || command === 'update') {
     if (args.some(arg => !['--mcp-fallback', '--no-host-patch'].includes(arg))) throw new Error('未知安装参数')
-    return show(await install(paths, { fallback: args.includes('--mcp-fallback'), noHostPatch: args.includes('--no-host-patch') }))
+    return show(await install(paths, { fallback: args.includes('--mcp-fallback') }))
   }
   if (command === 'run') return runCodex(paths, args[0] === '--' ? args.slice(1) : args)
   if (command === 'attach') return attach(paths, args[0])
@@ -208,6 +207,7 @@ async function main(argv) {
     try { result.panel = (await panelControl(paths)).origin } catch (error) { result.panel = error.code || error.message }
     return show(result)
   }
+  if (command === 'restore-host' && args.length === 0) return show(await restoreHostInstallation(paths))
   if (command === 'uninstall') return show(await uninstall(paths))
   if (command === 'rollback') return show(await rollback(paths))
   if (command === 'snapshot') {
@@ -221,11 +221,12 @@ async function main(argv) {
     const text = args.join(' ')
     const title = Array.from(text.replace(/\s+/g, ' ').trim()).slice(0, 24).join('')
     const input = command === 'remember' ? { title, content: text } : { query: text }
-    return show(await operations['aurorix_' + command].execute(input, { backend: backendFor(paths), paths }))
+    const active = await activeRuntimePaths(paths)
+    return show(await operations['aurorix_' + command].execute(input, { backend: backendFor(active), paths: active }))
   }
   if (command === 'export' || command === 'import') {
     if (args.length !== 1) throw new Error('请指定一个目录')
-    return show(await (command === 'export' ? exportBook : importBook)(paths, resolve(args[0])))
+    return show(await (command === 'export' ? exportBook : importBook)(await activeRuntimePaths(paths), resolve(args[0])))
   }
   throw new Error('未知命令。\n' + usage)
 }
