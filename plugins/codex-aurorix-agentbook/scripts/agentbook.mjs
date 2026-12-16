@@ -9,6 +9,8 @@ import { activeRuntimePaths, backendFor, runtimePaths } from '../lib/runtime.mjs
 import { panelControl, startApplicationPanel } from '../lib/lifecycle.mjs'
 import { cliTools, inspectInstall, install, restoreHostInstallation, rollback, setSnapshot, setSnapshotIndex, uninstall } from '../lib/lifecycle-install.mjs'
 import { exportBook, importBook } from '../lib/transfer.mjs'
+import { applyZip, exportZip, previewZip } from '../lib/zip-transfer.mjs'
+import { invalidateLibraryViews } from '../lib/library-settings.mjs'
 import { operations } from '../lib/mcp.mjs'
 
 const usage = `Aurorix 记忆库
@@ -17,6 +19,8 @@ const usage = `Aurorix 记忆库
   run [-- <Codex 参数>] | attach <本地 Codex 客户端 PID> | open
   status | snapshot on|off | snapshot index on|off
   remember <正文> | recall <关键词>
+  export --zip <文件.zip>
+  import --zip <文件.zip> --mode merge|replace [--apply <预演回执>]
   export <目标目录> | import <导出目录>`
 
 const show = value => process.stdout.write(JSON.stringify(value, null, 2) + '\n')
@@ -225,6 +229,42 @@ async function main(argv) {
     return show(await operations['aurorix_' + command].execute(input, { backend: backendFor(active), paths: active }))
   }
   if (command === 'export' || command === 'import') {
+    if (args[0] === '--zip') {
+      if (typeof args[1] !== 'string' || !args[1] || args[1].startsWith('--')) {
+        throw new Error('请在 --zip 后指定 ZIP 文件路径。')
+      }
+      const zip = resolve(args[1])
+      const active = await activeRuntimePaths(paths)
+      if (command === 'export') {
+        if (args.length !== 2) throw new Error('用法：export --zip <文件.zip>')
+        return show(await exportZip(active, zip))
+      }
+      const [, , modeFlag, mode, applyFlag, receipt] = args
+      if (modeFlag !== '--mode' || !['merge', 'replace'].includes(mode) ||
+          !(args.length === 4 || (args.length === 6 && applyFlag === '--apply'))) {
+        throw new Error('用法：import --zip <文件.zip> --mode merge|replace [--apply <预演回执>]')
+      }
+      if (!applyFlag) return show(await previewZip(active, zip, mode))
+      let started
+      let result
+      try {
+        result = await applyZip(active, zip, mode, receipt, {
+          async checkCurrent() {
+            started = await invalidateLibraryViews(paths, { path: active.bookRoot, libraryVersion: active.libraryVersion })
+          },
+        })
+      } finally {
+        if (started) {
+          try { await invalidateLibraryViews(paths, started) }
+          catch (error) {
+            if (error.code !== 'library_changed') {
+              throw new Error('导入后未能刷新库版本，请核对当前库和原库备份。', { cause: error })
+            }
+          }
+        }
+      }
+      return show(result)
+    }
     if (args.length !== 1) throw new Error('请指定一个目录')
     return show(await (command === 'export' ? exportBook : importBook)(await activeRuntimePaths(paths), resolve(args[0])))
   }

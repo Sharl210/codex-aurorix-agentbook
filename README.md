@@ -52,9 +52,25 @@ Codex 加载本地对话的 Aurorix MCP 时会同时打开面板，MCP 进程结
 - 可选的「句云」把 `long_term` 与 `episodic` 的相关标题折成主题，和原版一样默认关闭。用 `agentbook snapshot index on` 可在之后的对话中自动带上标题与主题索引。只想看一次时，可请 Codex 用 `aurorix_snapshot` 的 `includeIndex: true` 预览。按编号展开主题能看到各条记录的标题和 ID，再按 ID 读取原文。
 - 用 `doctor --check-backend` 检查安装和库格式。通过对话添加附件前，用 `settings.json` 的 `attachmentRoots` 指定允许的绝对路径。网页可直接从文件选择器选文件。用 `update`、`rollback`、`uninstall` 管理程序。卸载保留记忆库。
 
-记忆默认保存在本机的 `$CODEX_HOME/aurorix-agentbook/book`，未设置 `CODEX_HOME` 时使用用户目录下的 `.codex`。使用 `export <新目录>` 生成普通记忆和附件的传输目录。用 `import <导出目录>` 导入到尚未创建的目标库。Windows 和 WSL 2 分别保存各自的数据，可用导出导入迁移。这个命令接受含 `aurorix-transfer.json` 的普通记忆传输目录。
+记忆默认保存在本机的 `$CODEX_HOME/aurorix-agentbook/book`，未设置 `CODEX_HOME` 时使用用户目录下的 `.codex`。Windows 和 WSL 2 分别保存各自的数据，可以通过 ZIP 迁移。
 
 用 `agentbook help` 查看完整命令。本文的 `agentbook` 指 `node ./plugins/codex-aurorix-agentbook/scripts/agentbook.mjs`，Android 替换 Node 路径即可。
+
+### 整库备份与恢复
+
+在网页首页展开 **备份与恢复**。点「准备备份」和「下载 ZIP」即可保存当前选定的库。整库 ZIP 包含普通记忆、附件、历史和密封保险箱，请存放在私密位置。
+
+恢复时选择 ZIP，选「合并到当前库」或「替换当前库」，再点「预演导入」。合并会去重，存在冲突时停止。替换会用 ZIP 内容恢复选定的库。核对显示的目标路径和结果后点确认，变更成功时会显示导入前的原库备份路径。导入期间请暂停其他会话和命令向同一个库写入。
+
+命令行使用当前选定的库。第一条导出新 ZIP，第二条预演，第三条使用预演输出的 `receipt` 确认导入。需要替换时，在预演和执行时都把 `merge` 改成 `replace`。
+
+```sh
+agentbook export --zip "/路径/Aurorix.zip"
+agentbook import --zip "/路径/Aurorix.zip" --mode merge
+agentbook import --zip "/路径/Aurorix.zip" --mode merge --apply "预演回执"
+```
+
+原有的目录传输命令仍可用。`export <新目录>` 导出普通记忆和附件，`import <导出目录>` 读取含 `aurorix-transfer.json` 的传输目录，目标须尚未创建。缺少新版校验清单的旧 ZIP 使用下方的离线合并工具。
 
 ### 离线合并旧版 AgentsBook.zip
 

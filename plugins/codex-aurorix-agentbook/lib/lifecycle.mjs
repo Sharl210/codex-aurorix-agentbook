@@ -7,7 +7,7 @@ import { dirname, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { activeRuntimePaths, backendFor, runtimePaths, snapshotFor, SNAPSHOT_PREAMBLE, SNAPSHOT_PREAMBLE_BYTES } from './runtime.mjs'
 import { memoryFrame } from './memory-context.js'
-import { getLibrarySettings, listLibraryFolders, setLibraryRoot } from './library-settings.mjs'
+import { getLibrarySettings, invalidateLibraryViews, listLibraryFolders, setLibraryRoot } from './library-settings.mjs'
 import { getSnapshotBudget, setSnapshotBudget } from './lifecycle-install.mjs'
 import { startWebPanel } from './web-server.mjs'
 
@@ -109,8 +109,10 @@ export async function startApplicationPanel({ paths = runtimePaths(), port = PAN
   await mkdir(paths.dataDir, { recursive: true, mode: 0o700 })
   const panel = await startWebPanel({
     backendForRequest: async selected => backendFor(await activeRuntimePaths(paths, selected)),
+    transferPaths: selected => activeRuntimePaths(paths, selected),
     library: {
       read: () => getLibrarySettings(paths),
+      invalidate: expected => invalidateLibraryViews(paths, expected),
       write: (path, version) => setLibraryRoot(paths, path, version, async bookRoot => {
         const initialized = await backendFor({ ...paths, bookRoot }, { fresh: true }).context()
         if (!initialized.ok) throw Object.assign(new Error(initialized.reason), { code: 'unwritable_path' })

@@ -12,12 +12,12 @@ function reply(response, status, data) {
   response.end(JSON.stringify(data))
 }
 
-export async function startWebPanel({ backend, backendForRequest, injectInfo, snapshotBudget, library, port = 5210 } = {}) {
+export async function startWebPanel({ backend, backendForRequest, injectInfo, snapshotBudget, library, transferPaths, port = 5210 } = {}) {
   if (!backend && !backendForRequest) throw new TypeError('A web panel backend is required')
   let origin
   let closing
   const batchScope = randomUUID()
-  const panel = createWebHandler({ backend, backendForRequest, injectInfo, snapshotBudget, library })
+  const panel = createWebHandler({ backend, backendForRequest, injectInfo, snapshotBudget, library, transferPaths })
   const sockets = new Set()
   const server = createServer({
     headersTimeout: 8_000,
@@ -53,7 +53,10 @@ export async function startWebPanel({ backend, backendForRequest, injectInfo, sn
       if (req.method !== 'GET' && req.method !== 'POST') return reply(res, 405, { ok: false })
       // A non-secret header prevents cross-origin browser requests from using
       // an HTML form, image or no-CORS fetch to call the local API.
-      if (req.headers['x-aurorix-request'] !== '1')
+      // A native download navigation cannot provide custom headers. Its
+      // one-time ticket is created by a same-origin POST.
+      const download = path === '/api/transfer-download' && req.method === 'GET'
+      if (!download && req.headers['x-aurorix-request'] !== '1')
         return reply(res, 403, { ok: false, reason: 'Same-origin API request required.' })
       if (req.method === 'POST' && req.headers.origin !== origin)
         return reply(res, 403, { ok: false, reason: 'Same-origin POST required.' })
@@ -86,12 +89,13 @@ export async function startWebPanel({ backend, backendForRequest, injectInfo, sn
     url: origin,
     close() {
       if (!closing) {
-        closing = new Promise((resolve) => {
+        const stopServer = new Promise((resolve) => {
           const timer = setTimeout(() => { for (const socket of sockets) socket.destroy() }, 2_000)
           timer.unref()
           server.close(() => { clearTimeout(timer); resolve() })
           server.closeIdleConnections()
         })
+        closing = Promise.all([stopServer, panel.close()])
       }
       return closing
     },

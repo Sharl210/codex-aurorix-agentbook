@@ -63,6 +63,10 @@ function platformName() {
 
 export async function getLibrarySettings(paths) {
   const saved = await readSettingsFile(paths)
+  return librarySettings(paths, saved)
+}
+
+function librarySettings(paths, saved) {
   const defaultPath = paths.defaultBookRoot ?? paths.bookRoot
   return {
     path: saved.bookRoot === undefined ? defaultPath : localPath(saved.bookRoot),
@@ -70,6 +74,17 @@ export async function getLibrarySettings(paths) {
     platform: platformName(),
     libraryVersion: versionPattern.test(saved.libraryVersion ?? '') ? saved.libraryVersion : 'default',
   }
+}
+
+export async function invalidateLibraryViews(paths, expected) {
+  return updateSettings(paths, saved => {
+    const current = librarySettings(paths, saved)
+    if (current.path !== expected.path || current.libraryVersion !== expected.libraryVersion) {
+      throw problem('library_changed')
+    }
+    saved.libraryVersion = randomUUID()
+    return { ...current, libraryVersion: saved.libraryVersion }
+  })
 }
 
 async function getDirectory(path) {

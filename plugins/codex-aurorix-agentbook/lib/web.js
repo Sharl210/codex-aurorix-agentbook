@@ -10,6 +10,7 @@ import { addAttachment, listAttachments, openAttachment, removeAttachment, valid
 import { PLANES } from './abook.js'
 import { displayReadWhen } from './message-memory.js'
 import { words } from './words.js'
+import { createZipWeb } from './zip-web.mjs'
 
 
 // 静态页面不含记忆内容。数据由同源的本机 API 提供。
@@ -30,6 +31,18 @@ function copy(locale) {
     folderEmpty:'没有子目录。', folderRetry:'重新读取',
     folderPlaces:{home:'主目录', data:'插件目录', shared:'共享存储', mounted:'挂载目录', root:'文件系统根目录'},
     libraryChanged:'记忆库已在另一处切换。请重新加载后再操作。', libraryReload:'重新加载面板',
+    transfer:'备份与恢复', transferLibrary:'当前记忆库', transferExport:'准备备份', transferDownload:'下载 ZIP',
+    transferSensitive:'整库 ZIP 包含普通记忆、附件、历史和密封保险箱。请妥善保管。',
+    transferReady:'备份已准备好。', transferPreparing:'正在打包记忆库…', transferArchive:'备份 ZIP',
+    transferMode:'导入方式', transferMerge:'合并到当前库', transferReplace:'替换当前库',
+    transferMergeHint:'相同条目会去重，发现冲突时导入会停止。',
+    transferReplaceHint:'此操作会用 ZIP 内容替换当前库。导入前请停止其他会话向此库写入。',
+    transferPreview:'预演导入', transferPreviewing:'正在校验 ZIP 并预演导入…', transferVerified:'预演通过',
+    transferTarget:'目标', transferFiles:'归档文件', transferBytes:'归档数据量', transferAdded:'导入记录', transferDedup:'重复记录',
+    transferApplyMerge:'确认合并', transferApplyReplace:'确认替换', transferApplying:'正在导入…',
+    transferDone:'导入完成。', transferNoChange:'当前库已包含相同数据。', transferBackup:'原库备份',
+    transferReceipt:'预演回执', transferStale:'这份预演已失效。请重新预演。',
+    transferLarge:'请选择不超过 8 GiB 的 ZIP。', transferRefreshFailed:'导入已完成。暂时无法刷新记忆列表。',
     title:'记忆库', memories:'普通记忆', search:'搜索', keyword:'搜索记忆、凭据标识或用途', filter:'筛选', filterPh:'标识、用途或正文',
     searchError:'检索失败：', noHit:'没有匹配的记忆', empty:'这里还没有记忆', untitled:'无标题', results:'搜索结果',
     vault:'凭据库', vaultSub:'独立保险箱 · 不计入普通记忆', vaultEmpty:'保险箱是空的', vaultNoHit:'没有匹配的凭据', incomplete:'部分凭据未能参与搜索。',
@@ -56,6 +69,18 @@ function copy(locale) {
     folderEmpty:'No subfolders.', folderRetry:'Reload',
     folderPlaces:{home:'Home', data:'Plugin data', shared:'Shared storage', mounted:'Mounted volumes', root:'File system root'},
     libraryChanged:'The library changed elsewhere. Reload the panel before continuing.', libraryReload:'Reload panel',
+    transfer:'Backup & restore', transferLibrary:'Current library', transferExport:'Prepare backup', transferDownload:'Download ZIP',
+    transferSensitive:'The ZIP includes memories, attachments, history, and the sealed vault. Keep it somewhere private.',
+    transferReady:'Your backup is ready.', transferPreparing:'Preparing the library ZIP…', transferArchive:'Backup ZIP',
+    transferMode:'Import mode', transferMerge:'Merge into this library', transferReplace:'Replace this library',
+    transferMergeHint:'Identical records are reused. Import stops if a conflict is found.',
+    transferReplaceHint:'The ZIP contents will replace the current library. Stop writes from other sessions before importing.',
+    transferPreview:'Preview import', transferPreviewing:'Checking the ZIP and previewing the import…', transferVerified:'Preview passed',
+    transferTarget:'Destination', transferFiles:'Files in ZIP', transferBytes:'Archived data', transferAdded:'Records to import', transferDedup:'Duplicate records',
+    transferApplyMerge:'Confirm merge', transferApplyReplace:'Confirm replacement', transferApplying:'Importing…',
+    transferDone:'Import complete.', transferNoChange:'This library already contains the same data.', transferBackup:'Previous library backup',
+    transferReceipt:'Preview receipt', transferStale:'This preview has expired. Preview the import again.',
+    transferLarge:'Choose a ZIP of 8 GiB or less.', transferRefreshFailed:'Import completed. The memory list could not be refreshed.',
     title:'Memory', memories:'Memories', search:'Search', keyword:'Memories, credential names or purposes', filter:'Filter', filterPh:'Name, purpose or content',
     searchError:'Search failed: ', noHit:'No matching memories', empty:'No memories here yet', untitled:'Untitled', results:'Search results',
     vault:'Vault', vaultSub:'Stored separately from memories', vaultEmpty:'Vault is empty', vaultNoHit:'No matching credentials', incomplete:'Some credentials could not be searched.',
@@ -156,6 +181,17 @@ label{display:block;margin:10px 2px 4px}
 #library-settings .actions{justify-content:flex-start;flex-wrap:wrap}
 #book #library-path{font-family:ui-monospace,monospace}
 #book #library-browse{margin-top:0}
+#transfer-panel .actions{justify-content:flex-start;flex-wrap:wrap}
+#transfer-library{display:block;margin:3px 2px 9px;font-size:13px;overflow-wrap:anywhere}
+#transfer-download{display:inline-flex;align-items:center;min-height:44px;padding-inline:11px;color:var(--link)}
+#transfer-form{border-block-start:1px solid var(--line);margin-top:12px;padding-top:4px}
+#transfer-result{border:1px solid var(--line);border-radius:10px;padding:11px;margin-top:12px}
+#transfer-result h2{font-size:15px;margin:0 0 7px}
+#transfer-result dl{margin:0}
+#transfer-result dd{margin:0;color:var(--ink);overflow-wrap:anywhere}
+#transfer-result :is(code,dd){font-size:13px}
+#transfer-result code{overflow-wrap:anywhere}
+#transfer-mode-hint.danger{font-weight:500}
 @media(max-width:420px){#library-settings .fieldrow{flex-wrap:wrap}#book #library-browse{min-height:38px;padding-inline:4px}}
 #folder-dialog{color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px;width:min(36rem,calc(100% - 24px));max-height:calc(100dvh - 24px);overflow:auto}
 #folder-dialog::backdrop{background:#0008}
@@ -251,6 +287,36 @@ function panelMarkup(t, libraryManaged) {
             <div id="library-status" class="notice" role="status"></div>
           </form>
         </div></details>
+        ${t.transferEnabled ? `<details id="transfer-panel"><summary>${t.transfer}</summary><div class="inner">
+          <label for="transfer-library">${t.transferLibrary}</label>
+          <output id="transfer-library"></output>
+          <p class="hint">${t.transferSensitive}</p>
+          <div class="actions">
+            <button id="transfer-export" type="button" disabled>${t.transferExport}</button>
+            <a id="transfer-download" hidden download>${t.transferDownload}</a>
+          </div>
+          <form id="transfer-form">
+            <label for="transfer-file">${t.transferArchive}</label>
+            <input id="transfer-file" type="file" accept=".zip,application/zip" required disabled>
+            <label for="transfer-mode">${t.transferMode}</label>
+            <select id="transfer-mode" aria-describedby="transfer-mode-hint" disabled>
+              <option value="merge">${t.transferMerge}</option>
+              <option value="replace">${t.transferReplace}</option>
+            </select>
+            <p class="hint" id="transfer-mode-hint">${t.transferMergeHint}</p>
+            <div class="actions">
+              <button id="transfer-preview" type="submit" disabled>${t.transferPreview}</button>
+              <button id="transfer-apply" class="primary" type="button" hidden disabled>${t.transferApplyMerge}</button>
+            </div>
+            <section id="transfer-result" aria-labelledby="transfer-result-title" hidden>
+              <h2 id="transfer-result-title"></h2>
+              <dl class="meta" id="transfer-facts"></dl>
+            </section>
+          </form>
+          <div id="transfer-status" class="notice" role="status"></div>
+          <div id="transfer-error" class="err" role="alert"></div>
+          <button id="transfer-reload" type="button" hidden>${t.libraryReload}</button>
+        </div></details>` : ''}
         <details id="inject-panel"${duringStartup}><summary>${t.injectTitle}</summary><div class="inner">
           <form id="snapshot-budget" novalidate hidden>
             <label for="snapshot-budget-input">${t.budget}</label>
@@ -341,8 +407,8 @@ function vaultFormatProblem(purpose, body) {
   return ''
 }
 
-export function pageHtml(locale = 'zh-CN', scriptNonce = randomBytes(18).toString('base64'), libraryManaged = false) {
-  const t = { ...copy(locale), libraryManaged }
+export function pageHtml(locale = 'zh-CN', scriptNonce = randomBytes(18).toString('base64'), libraryManaged = false, transferEnabled = false) {
+  const t = { ...copy(locale), libraryManaged, transferEnabled: libraryManaged && transferEnabled }
   return `<!doctype html><html lang="${t.zh ? 'zh-CN' : 'en'}"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>${t.title}</title><style nonce="${scriptNonce}">${standalonePalette}${panelStyles}</style></head>
@@ -370,6 +436,7 @@ function runPanel(root, T, checkVault, fetchPanel) {
   let listEpoch = 0, detailEpoch = 0, stateEpoch = 0, injectionEpoch = 0
   let pageOffset = 0, query = '', vaultFilter = '', listLoading = false, rowNodes = []
   let librarySettings, librarySaving = false, folderLocation, folderEpoch = 0, folderRequest
+  let transferPreview
   const pageSize = 20
   const loading = active => hide('loading', !active)
   const totalText = n => T.zh ? `共 ${n} 条` : `${n} ${n === 1 ? 'record' : 'records'}`
@@ -429,7 +496,11 @@ function runPanel(root, T, checkVault, fetchPanel) {
     try {
       const s = await api('state', undefined, '?summary=1')
       if (epoch === stateEpoch) renderCounts({ vaultCount: '—', ...s })
-    } catch (e) { if (epoch === stateEpoch) renderCounts({ statsError: e.message, vaultCount: '—' }) }
+      return !s.statsError && Number.isSafeInteger(s.total) && s.total >= 0 && Boolean(s.planes)
+    } catch (e) {
+      if (epoch === stateEpoch) renderCounts({ statsError: e.message, vaultCount: '—' })
+      return false
+    }
     finally { if (epoch === stateEpoch && view === 'home') loading(false) }
   }
   function navigate(next) {
@@ -957,16 +1028,31 @@ function runPanel(root, T, checkVault, fetchPanel) {
     const disabled = busy || librarySaving || !librarySettings
     for (const id of ['library-path', 'library-browse', 'library-save']) $(id).disabled = disabled
     $('library-reset').disabled = disabled || librarySettings.path === librarySettings.defaultPath
+    if (T.transferEnabled) {
+      for (const id of ['transfer-export','transfer-file','transfer-mode']) $(id).disabled = disabled
+      $('transfer-preview').disabled = disabled || !$('transfer-file').files?.length
+      $('transfer-apply').disabled = disabled || transferPreview?.changed !== true
+    }
   }
 
   function renderLibrarySettings(settings) {
     if (typeof settings.path !== 'string' || typeof settings.defaultPath !== 'string' ||
         typeof settings.libraryVersion !== 'string' || !settings.libraryVersion) throw new Error(T.invalid)
+    const switched = librarySettings?.path !== settings.path || librarySettings?.libraryVersion !== settings.libraryVersion
     librarySettings = settings
     const input = $('library-path')
     input.value = settings.path
     input.defaultValue = settings.defaultPath
     input.removeAttribute('aria-invalid')
+    if (T.transferEnabled) {
+      $('transfer-library').textContent = settings.path
+      if (switched) {
+        $('transfer-file').value = ''
+        $('transfer-mode').value = 'merge'
+        clearTransferDownload()
+        resetTransferPreview()
+      }
+    }
     syncLibraryControls()
   }
 
@@ -1112,6 +1198,183 @@ function runPanel(root, T, checkVault, fetchPanel) {
     input.value = folderLocation.path
     input.dispatchEvent(new Event('input'))
     $('folder-dialog').close()
+  }
+
+  function clearTransferDownload() {
+    $('transfer-download').removeAttribute('href')
+    hide('transfer-download', true)
+  }
+
+  function resetTransferPreview() {
+    transferPreview = undefined
+    $('transfer-facts').replaceChildren()
+    $('transfer-status').textContent = ''
+    $('transfer-error').textContent = ''
+    hide('transfer-result', true)
+    hide('transfer-apply', true)
+    hide('transfer-reload', true)
+    const replace = $('transfer-mode').value === 'replace'
+    $('transfer-mode-hint').textContent = replace ? T.transferReplaceHint : T.transferMergeHint
+    $('transfer-mode-hint').classList.toggle('danger', replace)
+    $('transfer-apply').textContent = replace ? T.transferApplyReplace : T.transferApplyMerge
+    $('transfer-apply').classList.toggle('primary', !replace)
+    $('transfer-apply').classList.toggle('danger', replace)
+    syncLibraryControls()
+  }
+
+  function validTransferResult(result, mode) {
+    return result && typeof result.root === 'string' && result.root !== '' &&
+      result.mode === mode && typeof result.changed === 'boolean' &&
+      ['files', 'bytes', 'addedRecords', 'deduplicatedRecords'].every(key => Number.isSafeInteger(result[key]) && result[key] >= 0)
+  }
+
+  function showTransferResult(result, heading, receipt) {
+    const facts = [
+      [T.transferTarget, result.root, true],
+      [T.transferMode, result.mode === 'replace' ? T.transferReplace : T.transferMerge],
+      [T.transferFiles, formatNumber.format(result.files)],
+      [T.transferBytes, formatNumber.format(result.bytes) + ' B'],
+      [T.transferAdded, formatNumber.format(result.addedRecords)],
+      [T.transferDedup, formatNumber.format(result.deduplicatedRecords)],
+      [T.transferBackup, result.backup, true],
+      [T.transferReceipt, receipt, true],
+    ]
+    const children = []
+    for (const [name, value, monospace] of facts) {
+      if (!value) continue
+      const term = root.createElement('dt')
+      const definition = root.createElement('dd')
+      term.textContent = name
+      if (monospace) {
+        const code = root.createElement('code')
+        code.textContent = value
+        definition.append(code)
+      } else {
+        definition.textContent = value
+      }
+      children.push(term, definition)
+    }
+    $('transfer-result-title').textContent = heading
+    $('transfer-facts').replaceChildren(...children)
+    hide('transfer-result', false)
+  }
+
+  function showTransferError(error) {
+    if (signal.aborted) return
+    $('transfer-status').textContent = ''
+    $('transfer-error').textContent = ['preview_stale', 'preview_expired'].includes(error.code)
+      ? T.transferStale : T.fail + error.message
+  }
+
+  async function prepareTransferExport() {
+    if (busy || !librarySettings) return
+    clearTransferDownload()
+    $('transfer-error').textContent = ''
+    $('transfer-status').textContent = T.transferPreparing
+    setBusy(true)
+    let ready = false
+    try {
+      const { download, name } = await api('transfer-export', {}, '?prepare=1')
+      if (typeof download !== 'string' || !/^\/api\/transfer-download\?ticket=[a-f0-9]+$/.test(download) ||
+          typeof name !== 'string' || !/^[\w.-]+\.zip$/i.test(name)) throw new Error(T.invalid)
+      const link = $('transfer-download')
+      link.setAttribute('href', download)
+      link.download = name
+      hide('transfer-download', false)
+      $('transfer-status').textContent = T.transferReady
+      ready = true
+    } catch (error) {
+      showTransferError(error)
+    } finally {
+      setBusy(false)
+      if (ready) focus('transfer-download')
+    }
+  }
+
+  async function previewTransferImport() {
+    const file = $('transfer-file').files?.[0]
+    if (busy || !librarySettings || !file) return
+    const mode = $('transfer-mode').value
+    resetTransferPreview()
+    if (file.size > 8 * 1024 * 1024 * 1024) {
+      $('transfer-error').textContent = T.transferLarge
+      focus('transfer-file')
+      return
+    }
+    $('transfer-status').textContent = T.transferPreviewing
+    setBusy(true)
+    try {
+      const params = new URLSearchParams({ mode })
+      const response = await request('/api/transfer-preview?' + params, {
+        method:'POST', headers:{'content-type':'application/zip'}, body:file, signal,
+      })
+      let data
+      try { data = await response.json() } catch { throw new Error(response.ok ? T.invalid : 'HTTP ' + response.status) }
+      if (!response.ok || data?.ok !== true) {
+        throw Object.assign(new Error(data?.reason || 'HTTP ' + response.status), { code:data?.code })
+      }
+      const { result } = data
+      if (!validTransferResult(result, mode) || typeof result.receipt !== 'string' || !/^[a-f0-9]{64}$/.test(result.receipt)) {
+        throw new Error(T.invalid)
+      }
+      transferPreview = result
+      showTransferResult(result, T.transferVerified, result.receipt)
+      hide('transfer-apply', !result.changed)
+      $('transfer-status').textContent = result.changed ? '' : T.transferNoChange
+    } catch (error) {
+      showTransferError(error)
+    } finally {
+      setBusy(false)
+      if (transferPreview?.changed) focus('transfer-apply')
+    }
+  }
+
+  async function applyTransferImport() {
+    const preview = transferPreview
+    if (busy || !preview?.changed || !librarySettings || preview.mode !== $('transfer-mode').value) return
+    transferPreview = undefined
+    hide('transfer-apply', true)
+    $('transfer-status').textContent = T.transferApplying
+    $('transfer-error').textContent = ''
+    setBusy(true)
+    try {
+      const { result, library } = await api('transfer-apply', { mode:preview.mode, receipt:preview.receipt })
+      if (!validTransferResult(result, preview.mode) || !(result.backup === null || typeof result.backup === 'string')) throw new Error(T.invalid)
+      if (library !== undefined) renderLibrarySettings(library)
+      $('transfer-file').value = ''
+      showTransferResult(result, result.changed ? T.transferDone : T.transferNoChange, preview.receipt)
+      $('transfer-status').textContent = result.changed ? T.transferDone : T.transferNoChange
+      clearTransferDownload()
+      ++injectionEpoch
+      clearPreview()
+      $('inject-panel').open = false
+      if (hasDetail()) closeDetail()
+      for (const id of ['q','vq']) $(id).value = ''
+      for (const id of ['vlist','results','search-pages','vault-pages']) $(id).replaceChildren()
+      query = vaultFilter = ''
+      navigate('home')
+      if (!await overview()) {
+        $('transfer-error').textContent = T.transferRefreshFailed
+        hide('transfer-reload', false)
+      }
+    } catch (error) {
+      hide('transfer-result', true)
+      showTransferError(error)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  if (T.transferEnabled) {
+    $('transfer-export').onclick = prepareTransferExport
+    $('transfer-file').onchange = resetTransferPreview
+    $('transfer-mode').onchange = resetTransferPreview
+    $('transfer-form').addEventListener('submit', event => {
+      event.preventDefault()
+      void previewTransferImport()
+    })
+    $('transfer-apply').onclick = applyTransferImport
+    $('transfer-reload').onclick = () => window.location.reload()
   }
 
   function renderBudget(settings) {
@@ -1361,8 +1624,12 @@ function readJsonBody(req) {
  * 独立构造路由 handler，供真实请求形态的测试复用。
  * WebServer 验证回环地址、Host 和请求来源。
  */
-export function createWebHandler({ backend: defaultBackend, backendForRequest, injectInfo, snapshotBudget, library }) {
-  return async (req, res, access) => {
+export function createWebHandler({ backend: defaultBackend, backendForRequest, injectInfo, snapshotBudget, library, transferPaths }) {
+  const transfer = library && transferPaths
+    ? createZipWeb({ selectPaths: transferPaths, readLibrary: library.read, invalidateLibrary: library.invalidate, readJsonBody, sendJson })
+    : null
+  let librarySwitching = false
+  const handler = async (req, res, access) => {
     const url = new URL(req.url ?? '/', 'http://dsh.invalid')
     const path = url.pathname
     const isPublic = req.method === 'GET' && path === '/'
@@ -1379,7 +1646,7 @@ export function createWebHandler({ backend: defaultBackend, backendForRequest, i
         'x-frame-options': 'DENY',
         'content-security-policy': csp,
       })
-      res.end(pageHtml(lang, cspNonce, Boolean(library)))
+      res.end(pageHtml(lang, cspNonce, Boolean(library), Boolean(transfer)))
       return
     }
     if (!path.startsWith(API_PREFIX)) {
@@ -1394,6 +1661,17 @@ export function createWebHandler({ backend: defaultBackend, backendForRequest, i
       const isPicker = action === 'library-folders'
       const selected = library ? await library.read() : undefined
       const version = req.headers['x-aurorix-library']
+      if (transfer?.accepts(action)) {
+        if (librarySwitching) {
+          req.resume()
+          return sendJson(res, 409, { ok: false, code: 'transfer_busy' })
+        }
+        return await transfer.handle(action, req, res, url, selected, access)
+      }
+      if (transfer?.applying) {
+        req.resume()
+        return sendJson(res, 409, { ok: false, code: 'transfer_busy' })
+      }
       if (selected && !(isSettings && req.method === 'GET') && version !== undefined && version !== selected.libraryVersion) {
         sendJson(res, 409, { ok: false, code: 'library_changed', reason: 'The active library changed.' })
         return
@@ -1409,7 +1687,15 @@ export function createWebHandler({ backend: defaultBackend, backendForRequest, i
           !(typeof input === 'string' && input.length > 0 || (isSettings ? input === null : input === undefined))) {
           sendJson(res, 400, { ok: false, code: 'invalid_path' }); return
         }
-        const choice = isSettings ? await library.write(input, version) : await library.folders(input)
+        if (isSettings && (transfer?.busy || librarySwitching)) {
+          return sendJson(res, 409, { ok: false, code: 'transfer_busy' })
+        }
+        let choice
+        if (isSettings) {
+          librarySwitching = true
+          try { choice = await library.write(input, version) }
+          finally { librarySwitching = false }
+        } else choice = await library.folders(input)
         ok({ ok: true, ...choice })
         return
       }
@@ -1741,4 +2027,6 @@ export function createWebHandler({ backend: defaultBackend, backendForRequest, i
       sendJson(res, 500, { ok: false, reason: '无法完成记录操作' })
     }
   }
+  handler.close = () => transfer?.close()
+  return handler
 }
